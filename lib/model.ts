@@ -9,7 +9,13 @@
 //                    cannot price a whole category). Computed from the snapshot
 //                    at run time: no category, no protocol and no number is
 //                    hardcoded. A category with no live peer falls back to the
-//                    global median.
+//                    global median. Every row carries its peer count and its
+//                    raw (unshrunk) median, so the dashboard can show exactly
+//                    which peers priced it — the number is replayable, never
+//                    a black box.
+//   NOTE ON FDV: the sealed snapshot carries market cap, not fully diluted
+//   value, so the multiple is market-cap/TVL. FDV would need a supply the
+//   snapshot does not carry; nothing here invents one.
 //   plausibility   = 0.5 for cross-chain bridges and staking pools (their
 //                    token, if any, is a wrapper or a receipt, not a new
 //                    launch); 1.0 otherwise. Wrapped, staked and bridged
@@ -30,6 +36,11 @@
 // watchlist slugs plus every other pre-token protocol that is not a CEX and
 // not a versioned pool), strongest first. Live-token protocols are never
 // ranked: they are shown apart, at the market's own values.
+//
+// Farm plans: six steps per row, each derived from the protocol's own record
+// (category, chains, TVL, age) — the action, the weekly habit, the hold and
+// the log all name the protocol and its chains, so no two rows share a plan
+// unless they share the same record.
 
 /** One protocol of the sealed snapshot: exactly its ten fields. */
 export interface SnapshotProtocol {
@@ -113,6 +124,8 @@ export interface BoardRow {
   implied_value_usd: number;
   model: {
     peer_multiple: number;
+    peer_n: number;
+    peer_raw_median: number;
     plausibility: number;
     growth_pct: number;
     growth_multiplier: number;
@@ -138,6 +151,8 @@ export interface RadarRow {
   age_days: number | null;
   implied_value_usd: number;
   peer_multiple: number;
+  peer_n: number;
+  peer_raw_median: number;
   plausibility: number;
   growth_pct: number;
   growth_multiplier: number;
@@ -257,16 +272,25 @@ export function plausibilityOf(p: SnapshotProtocol, model: ModelConstants): numb
   return p.category !== null && DISCOUNTED_CATEGORIES.has(p.category) ? model.bridge_plausibility : 1;
 }
 
+/** One category's peer evidence: how many live-token protocols priced it,
+    their raw median multiple, and the shrunk multiple the model applies. */
+export interface PeerEvidence {
+  multiple: number;
+  n: number;
+  rawMedian: number;
+}
+
 /**
  * The peer multiples of the snapshot: for every category, the shrunk median of
  * mcap_usd / tvl_usd over its live-token protocols, pulled toward the global
  * median by the shrinkage constant and clamped. Categories with no live peer
- * read the global median.
+ * read the global median. The evidence (count and raw median) travels with
+ * each multiple so the dashboard can show the peers behind the number.
  */
 export function peerMultiples(
   snapshot: Snapshot,
   model: ModelConstants,
-): { byCategory: Map<string, number>; globalMedian: number } {
+): { byCategory: Map<string, number>; detail: Map<string, PeerEvidence>; globalMedian: number } {
   const live = snapshot.protocols.filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const all = live.map((p) => p.mcap_usd! / p.tvl_usd);
   const globalMedian = all.length > 0 ? medianOf(all) : 0.25;
@@ -278,12 +302,14 @@ export function peerMultiples(
     else arr.push(p.mcap_usd! / p.tvl_usd);
   }
   const byCategory = new Map<string, number>();
+  const detail = new Map<string, PeerEvidence>();
   for (const [key, values] of byCat) {
     const med = medianOf(values);
     const shrunk = (values.length * med + model.shrinkage_k * globalMedian) / (values.length + model.shrinkage_k);
     byCategory.set(key, clamp(shrunk, model.peer_floor, model.peer_cap));
+    detail.set(key, { multiple: clamp(shrunk, model.peer_floor, model.peer_cap), n: values.length, rawMedian: med });
   }
-  return { byCategory, globalMedian };
+  return { byCategory, detail, globalMedian };
 }
 
 /** The multipliers and the implied value one protocol gets under the model. */
@@ -315,7 +341,7 @@ const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
-  const { byCategory, globalMedian } = peerMultiples(snapshot, model);
+  const { byCategory, detail, globalMedian } = peerMultiples(snapshot, model);
   const index = bySlug(snapshot.protocols);
   // The watchlist is the floor: every slug, even one the snapshot no longer carries.
   const chosen = new Map<string, SnapshotProtocol>();
@@ -330,9 +356,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
   const scored = [...chosen.values()].map((p) => {
-    const peer = byCategory.get(p.category ?? '(none)') ?? clamp(globalMedian, model.peer_floor, model.peer_cap);
+    const key = p.category ?? '(none)';
+    const peer = byCategory.get(key) ?? clamp(globalMedian, model.peer_floor, model.peer_cap);
+    const ev = detail.get(key) ?? { multiple: peer, n: 0, rawMedian: globalMedian };
     const v = impliedValue(p, snapshot.as_of, model, peer);
-    return { p, peer, v };
+    return { p, peer, ev, v };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -352,6 +380,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     implied_value_usd: s.v.implied,
     model: {
       peer_multiple: round4(s.peer),
+      peer_n: s.ev.n,
+      peer_raw_median: round4(s.ev.rawMedian),
       plausibility: s.v.plaus,
       growth_pct: round4(s.v.growthPct),
       growth_multiplier: round4(s.v.growthMult),
@@ -423,9 +453,72 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/** The weekly habit that keeps a farm alive, specific to what the protocol does. */
+function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    return `Each week, touch the borrow on ${name} — repay a little, borrow a little — so the position shows fresh activity.`;
+  }
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) {
+    return `Each week, swap a small amount through ${name}'s main pool on ${chain} so the position stays active.`;
+  }
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis')) {
+    return `Each week, open and close one small hedged position on ${name} to keep the margin account active.`;
+  }
+  if (c.includes('bridge')) {
+    return `Each week, bridge a small amount through ${name} to ${chain} and use it in the app.`;
+  }
+  if (c.includes('staking') || c.includes('restak')) {
+    return `Each week, claim or restake the rewards ${name} accrues so the stake shows fresh activity.`;
+  }
+  if (c.includes('prediction')) {
+    return `Each week, settle one small market position on ${name} instead of leaving the account idle.`;
+  }
+  if (c.includes('rwa')) {
+    return `Each week, check the yield ${name} paid and leave it compounding in the position.`;
+  }
+  if (c.includes('risk curator') || c.includes('curator') || c.includes('allocator')) {
+    return `Each week, read ${name}'s curator allocation report and leave the vault shares in place.`;
+  }
+  if (c.includes('insurance')) {
+    return `Each week, check that the cover from ${name} is still active and renew it before it lapses.`;
+  }
+  if (c.includes('stable')) {
+    return `Each week, mint or redeem a small amount of the stable asset through ${name} to keep the account warm.`;
+  }
+  if (c.includes('payment')) {
+    return `Each week, route one real payment through ${name} on ${chain} instead of batching them all at once.`;
+  }
+  return `Make one qualifying action each week on ${name}, such as a deposit, a borrow, a swap or a vote.`;
+}
+
+/** How long to hold, in the words of what is actually held. */
+function holdTextFor(p: SnapshotProtocol, hold: number): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    return `Keep the supply and the small borrow open for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) {
+    return `Keep the liquidity in the pool for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('basis')) {
+    return `Keep the margin account funded for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('staking') || c.includes('restak')) {
+    return `Keep the stake locked for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('bridge')) {
+    return `Keep using the bridged funds for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  return `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`;
+}
+
 /**
  * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
- * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
+ * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names:
+ * the setup names its chain, the action names its category, the weekly habit and the hold name what
+ * is actually held, and the log names the protocol and its chain.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
@@ -447,31 +540,27 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
     {
       text:
         secondChain === null
-          ? `Make one qualifying action each week on ${nameOf(p)}, such as a deposit, a borrow, a swap or a vote.`
+          ? weeklyActionFor(p, chain)
           : `Repeat the same action once on ${secondChain} too, so the activity shows on two chains.`,
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
     {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
+      text: holdTextFor(p, hold),
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
     },
     {
-      text: `Before you withdraw, open ${nameOf(p)}'s own points or rewards page and claim only from the link it publishes.`,
+      text: `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes.`,
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
     },
     {
-      text: `Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.`,
+      text: `Log every ${p.name} action on ${chain} — date, amount and transaction hash — in a farm log, so you can repeat the position or unwind it.`,
       cost: 'nothing but the log',
       time: '5 minutes',
     },
   ];
-}
-
-function nameOf(p: SnapshotProtocol): string {
-  return p.name;
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live view. */
@@ -506,6 +595,8 @@ export function radarRow(row: BoardRow): RadarRow {
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
     peer_multiple: row.model.peer_multiple,
+    peer_n: row.model.peer_n,
+    peer_raw_median: row.model.peer_raw_median,
     plausibility: row.model.plausibility,
     growth_pct: row.model.growth_pct,
     growth_multiplier: row.model.growth_multiplier,

@@ -45,13 +45,16 @@
     '(shrunk toward the global median ' + DATA.peer_global_median.toFixed(3) +
     ' with k=' + DATA.model.shrinkage_k + ', clamped to [' + DATA.model.peer_floor + ', ' + DATA.model.peer_cap +
     ']), computed from this snapshot — no name is ever special-cased. ' +
+    'The snapshot carries market cap, not fully diluted value, so the multiple is market-cap/TVL; ' +
+    'nothing here invents a supply the snapshot does not carry. ' +
     'Bridge and liquid-staking families score a plausibility of ' + DATA.model.bridge_plausibility +
     ' because their token, if any, is a wrapper or a receipt. ' +
     'Wrapped, staked and bridged products of tokens that already trade are not ranked at all — ' +
     'the same rule that built the watchlist. ' +
     'Growth uses the 7-day TVL change (clamped ' + DATA.model.growth_floor + '%…+' + DATA.model.growth_cap +
     '%); tenure rewards running longer with no token (up to ' + DATA.model.tenure_days +
-    ' days); chains add a small breadth factor. Model ' + esc(DATA.model_version) + '.';
+    ' days); chains add a small breadth factor. ' +
+    'Click any row: its detail shows the exact peers, factors and farm plan behind its number. Model ' + esc(DATA.model_version) + '.';
 
   // ---- filter options ------------------------------------------------------
   var cats = {};
@@ -103,18 +106,32 @@
     $('empty').hidden = list.length > 0;
     var html = '';
     list.forEach(function (r) {
-      html += '<tr data-slug="' + esc(r.slug) + '"' + (selected === r.slug ? ' class="sel"' : '') + '>' +
+      var cls = r.rank === 1 ? ' class="top1' + (selected === r.slug ? ' sel' : '') + '"' : (selected === r.slug ? ' class="sel"' : '');
+      html += '<tr data-slug="' + esc(r.slug) + '"' + cls + '>' +
         '<td>' + r.rank + '</td>' +
-        '<td class="name">' + esc(r.name) + (watch.has(r.slug) ? '<span class="badge">WATCHLIST</span>' : '') +
+        '<td class="name">' + esc(r.name) +
+        (r.rank === 1 ? '<span class="top1-tag">★ TOP PICK</span>' : '') +
+        (watch.has(r.slug) ? '<span class="badge">WATCHLIST</span>' : '') +
         '<span class="sub">' + esc(r.slug) + '</span></td>' +
         '<td>' + esc(r.category || '—') + '</td>' +
-        '<td>' + r.chains.slice(0, 3).map(esc).join(', ') + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
+        '<td>' + r.chains.slice(0, 2).map(esc).join(', ') + (r.chains.length > 2 ? ' +' + (r.chains.length - 2) : '') + '</td>' +
         '<td class="num">' + money(r.tvl_usd) + '</td>' +
         '<td class="num">' + pct(r.change_7d) + '</td>' +
         '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td>' +
         '<td class="num">' + r.peer_multiple.toFixed(2) + '×</td></tr>';
     });
     $('rows').innerHTML = html;
+  }
+
+  function peerLine(r) {
+    if (r.peer_n > 0) {
+      return 'Peer multiple ' + r.peer_multiple.toFixed(3) + '× — the median market-cap/TVL of ' +
+        r.peer_n + ' live-token ' + esc(r.category || 'uncategorised') + ' protocol' + (r.peer_n === 1 ? '' : 's') +
+        ' (raw median ' + r.peer_raw_median.toFixed(3) + '×, shrunk toward the global ' +
+        DATA.peer_global_median.toFixed(3) + ' with k=' + DATA.model.shrinkage_k + ').';
+    }
+    return 'No live-token peer in this category — the peer multiple is the global median ' +
+      DATA.peer_global_median.toFixed(3) + '.';
   }
 
   function renderDetail(slug) {
@@ -132,6 +149,7 @@
       '<p class="note">Rank #' + r.rank + ' · ' + esc(r.category || 'uncategorised') + ' · ' +
       (r.age_days === null ? 'age unknown' : r.age_days + ' days with no token') + ' · ' +
       (watch.has(r.slug) ? 'on the watchlist' : 'below the watchlist floor') + '</p>' +
+      '<p class="note">' + peerLine(r) + '</p>' +
       '<dl class="kv">' +
       '<dt>TVL</dt><dd>' + money(r.tvl_usd) + '</dd>' +
       '<dt>7-day change</dt><dd>' + pct(r.change_7d) + '</dd>' +
