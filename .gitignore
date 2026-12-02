@@ -1,0 +1,17 @@
+# JANGAN PERNAH commit file-file ini
+makefun-keypair.json
+*.keypair.json
+wallet.json
+.env
+
+# Output lokal (hasil grade-local)
+out/
+output/
+
+# Node
+node_modules/
+
+# OS / editor
+.DS_Store
+*.swp
+*~
