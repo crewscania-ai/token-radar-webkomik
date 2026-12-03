@@ -57,6 +57,9 @@ main { padding: 16px 22px 8px; max-width: 1360px; margin: 0 auto; }
 h2 { margin: 0 0 8px; font-size: 17px; color: var(--accent); letter-spacing: .4px; }
 p { margin: 0 0 10px; }
 .note { color: var(--muted); font-size: 13.5px; }
+.note.warn { color: var(--warn); }
+.peers td.names { white-space: normal; }
+.peers td.names small { color: var(--muted); }
 .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }
 .controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
 .controls .check { flex-direction: row; align-items: center; gap: 6px; text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--ink); padding-bottom: 6px; }

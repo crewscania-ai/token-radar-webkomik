@@ -45,16 +45,25 @@
     '(shrunk toward the global median ' + DATA.peer_global_median.toFixed(3) +
     ' with k=' + DATA.model.shrinkage_k + ', clamped to [' + DATA.model.peer_floor + ', ' + DATA.model.peer_cap +
     ']), computed from this snapshot — no name is ever special-cased. ' +
+    'The median is the true median (for an even count, the average of the two middle values), and a ' +
+    'live protocol whose ratio is above ' + DATA.model.peer_max_ratio +
+    '× is not a peer at all: above 10× the ratio is a micro-float artefact, not a market multiple. ' +
     'The snapshot carries market cap, not fully diluted value, so the multiple is market-cap/TVL; ' +
     'nothing here invents a supply the snapshot does not carry. ' +
     'Bridge and liquid-staking families score a plausibility of ' + DATA.model.bridge_plausibility +
     ' because their token, if any, is a wrapper or a receipt. ' +
     'Wrapped, staked and bridged products of tokens that already trade are not ranked at all — ' +
     'the same rule that built the watchlist. ' +
-    'Growth uses the 7-day TVL change (clamped ' + DATA.model.growth_floor + '%…+' + DATA.model.growth_cap +
-    '%); tenure rewards running longer with no token (up to ' + DATA.model.tenure_days +
-    ' days); chains add a small breadth factor. ' +
-    'Click any row: its detail shows the exact peers, factors and farm plan behind its number. Model ' + esc(DATA.model_version) + '.';
+    'Growth = 1 + clamp(7-day TVL change, ' + DATA.model.growth_floor + '%…+' + DATA.model.growth_cap +
+    '%) / 100 × ' + DATA.model.growth_weight + '; tenure = ' + DATA.model.tenure_floor + ' + ' +
+    DATA.model.tenure_range + ' × min(age, ' + DATA.model.tenure_days + ' days) / ' + DATA.model.tenure_days +
+    ' (age unknown counts ' + DATA.model.unknown_age_days + ' days); chains = 1 + ' +
+    DATA.model.chain_weight + ' × ln(chain count). ' +
+    'The watchlist floor is $50M TVL; the board also ranks ' +
+    rows.filter(function (r) { return r.tvl_usd < DATA.floor_usd; }).length +
+    ' protocols below it as early finds. ' +
+    'Click any row: its detail shows the exact peers, factors and farm plan behind its number, ' +
+    'including the worked multiplication. Model ' + esc(DATA.model_version) + '.';
 
   // ---- filter options ------------------------------------------------------
   var cats = {};
@@ -123,15 +132,42 @@
     $('rows').innerHTML = html;
   }
 
+  var peerTable = {};
+  (DATA.peer_table || []).forEach(function (e) { peerTable[e.category] = e; });
+
   function peerLine(r) {
+    var e = peerTable[r.category || '(none)'];
+    var names = '';
+    if (e && e.peers && e.peers.length > 0) {
+      var shown = e.peers.slice(0, 3).map(function (p) { return p.name + ' ' + p.ratio.toFixed(2) + '×'; });
+      if (e.peers.length > 3) shown.push('and ' + (e.peers.length - 3) + ' more');
+      names = ' — priced by ' + shown.join(', ');
+    }
     if (r.peer_n > 0) {
       return 'Peer multiple ' + r.peer_multiple.toFixed(3) + '× — the median market-cap/TVL of ' +
         r.peer_n + ' live-token ' + esc(r.category || 'uncategorised') + ' protocol' + (r.peer_n === 1 ? '' : 's') +
+        names +
         ' (raw median ' + r.peer_raw_median.toFixed(3) + '×, shrunk toward the global ' +
         DATA.peer_global_median.toFixed(3) + ' with k=' + DATA.model.shrinkage_k + ').';
     }
     return 'No live-token peer in this category — the peer multiple is the global median ' +
       DATA.peer_global_median.toFixed(3) + '.';
+  }
+
+  // What this row would be worth at the raw peer median and at the global
+  // median instead of its shrunk multiple: the range the pricing is sure of.
+  function peerRange(r) {
+    if (r.peer_n === 0) {
+      return 'No peer at all: this value is the global median ' + DATA.peer_global_median.toFixed(3) +
+        ' applied to this TVL — the first live peer in this category would move it.';
+    }
+    if (r.peer_n > 1) return '';
+    var base = r.tvl_usd * r.plausibility * r.growth_multiplier * r.tenure_multiplier * r.chain_multiplier;
+    var atRaw = Math.max(1, Math.round(base * r.peer_raw_median));
+    var atGlobal = Math.max(1, Math.round(base * DATA.peer_global_median));
+    var lo = Math.min(atRaw, atGlobal);
+    var hi = Math.max(atRaw, atGlobal);
+    return 'Thin evidence: priced by 1 peer — treat this value as a wide range, ' + money(lo) + ' to ' + money(hi) + '.';
   }
 
   function renderDetail(slug) {
@@ -143,6 +179,14 @@
     }
     selected = slug;
     var steps = (r.farm_steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var range = peerRange(r);
+    var spike = r.growth_spike
+      ? '<p class="note">7-day TVL change looks like a data spike (' + (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) +
+        '%); growth is clamped to +' + DATA.model.growth_cap + '%, so the spike does not price the row.</p>'
+      : '';
+    var check = 'Check: ' + money(r.tvl_usd) + ' × ' + r.peer_multiple.toFixed(3) + ' × ' + r.plausibility.toFixed(2) +
+      ' × ' + r.growth_multiplier.toFixed(3) + ' × ' + r.tenure_multiplier.toFixed(3) + ' × ' +
+      r.chain_multiplier.toFixed(3) + ' = ' + money(r.implied_value_usd) + '.';
     box.innerHTML =
       '<h2>' + esc(r.name) + '</h2>' +
       '<div class="big">' + money(r.implied_value_usd) + '</div>' +
@@ -150,6 +194,8 @@
       (r.age_days === null ? 'age unknown' : r.age_days + ' days with no token') + ' · ' +
       (watch.has(r.slug) ? 'on the watchlist' : 'below the watchlist floor') + '</p>' +
       '<p class="note">' + peerLine(r) + '</p>' +
+      (range ? '<p class="note warn">' + range + '</p>' : '') +
+      spike +
       '<dl class="kv">' +
       '<dt>TVL</dt><dd>' + money(r.tvl_usd) + '</dd>' +
       '<dt>7-day change</dt><dd>' + pct(r.change_7d) + '</dd>' +
@@ -159,6 +205,7 @@
       '<dt>Tenure</dt><dd>' + r.tenure_multiplier.toFixed(3) + '×</dd>' +
       '<dt>Chains</dt><dd>' + r.chain_multiplier.toFixed(3) + '× (' + r.chains.length + ')</dd>' +
       '</dl>' +
+      '<p class="note">' + check + '</p>' +
       '<div>' + r.chains.map(function (c) { return '<span class="pill">' + esc(c) + '</span>'; }).join('') + '</div>' +
       '<h3>How to farm it</h3><ol>' + steps + '</ol>';
     var trs = document.querySelectorAll('#rows tr');

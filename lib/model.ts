@@ -6,13 +6,17 @@
 //   peer multiple  = shrunk median of mcap_usd / tvl_usd over the live-token
 //                    protocols of the same category (shrinkage k=8 toward the
 //                    global median, clamped to [0.05, 1.0] so one wild outlier
-//                    cannot price a whole category). Computed from the snapshot
-//                    at run time: no category, no protocol and no number is
-//                    hardcoded. A category with no live peer falls back to the
-//                    global median. Every row carries its peer count and its
-//                    raw (unshrunk) median, so the dashboard can show exactly
-//                    which peers priced it — the number is replayable, never
-//                    a black box.
+//                    cannot price a whole category). Two guards: the median is
+//                    the true median (for an even count, the average of the two
+//                    middle values), and a live protocol whose ratio is above
+//                    10x is not a peer at all — above 10x the ratio is a
+//                    micro-float artefact, not a market multiple. Computed from
+//                    the snapshot at run time: no category, no protocol and no
+//                    number is hardcoded. A category with no live peer falls
+//                    back to the global median. Every row carries its peer
+//                    count, its raw (unshrunk) median and the peers by name,
+//                    so the dashboard can show exactly who priced it — the
+//                    number is replayable, never a black box.
 //   NOTE ON FDV: the sealed snapshot carries market cap, not fully diluted
 //   value, so the multiple is market-cap/TVL. FDV would need a supply the
 //   snapshot does not carry; nothing here invents one.
@@ -38,9 +42,15 @@
 // ranked: they are shown apart, at the market's own values.
 //
 // Farm plans: six steps per row, each derived from the protocol's own record
-// (category, chains, TVL, age) — the action, the weekly habit, the hold and
-// the log all name the protocol and its chains, so no two rows share a plan
-// unless they share the same record.
+// (category, chains, TVL, age) — the setup names its chain and gas asset, the
+// action names its category, the weekly habit names the second chain when
+// there is one, the hold names what is actually held, and the log names the
+// protocol and its chain. The rewards step never claims a points page exists:
+// it tells the farmer to check the protocol's own announcements, because many
+// protocols run no program at all. Two rows carry a named correction where
+// the category template would state something factually wrong about the
+// product (USDD mints a stablecoin; Bittensor dTAO stakes TAO) — see
+// NAMED_ACTIONS; everything else follows its category.
 
 /** One protocol of the sealed snapshot: exactly its ten fields. */
 export interface SnapshotProtocol {
@@ -70,9 +80,11 @@ export interface ModelConstants {
   shrinkage_k: number;
   peer_floor: number;
   peer_cap: number;
+  peer_max_ratio: number;
   growth_weight: number;
   growth_floor: number;
   growth_cap: number;
+  spike_growth_pct: number;
   tenure_floor: number;
   tenure_range: number;
   tenure_days: number;
@@ -85,9 +97,11 @@ export const MODEL: ModelConstants = {
   shrinkage_k: 8,
   peer_floor: 0.05,
   peer_cap: 1.0,
+  peer_max_ratio: 10,
   growth_weight: 0.5,
   growth_floor: -60,
   growth_cap: 150,
+  spike_growth_pct: 300,
   tenure_floor: 0.85,
   tenure_range: 0.3,
   tenure_days: 1095,
@@ -128,6 +142,7 @@ export interface BoardRow {
     peer_raw_median: number;
     plausibility: number;
     growth_pct: number;
+    growth_spike: boolean;
     growth_multiplier: number;
     tenure_multiplier: number;
     chain_multiplier: number;
@@ -155,6 +170,7 @@ export interface RadarRow {
   peer_raw_median: number;
   plausibility: number;
   growth_pct: number;
+  growth_spike: boolean;
   growth_multiplier: number;
   tenure_multiplier: number;
   chain_multiplier: number;
@@ -175,7 +191,7 @@ export interface LiveRow {
 /** How many live-token protocols the Live view carries, by market cap. */
 export const LIVE_ROWS = 24;
 
-/** Everything the dashboard needs: the board, the live set, and the model it runs. */
+/** Everything the dashboard needs: the board, the live set, the peer table, and the model it runs. */
 export interface RadarData {
   as_of: string;
   source: string;
@@ -187,6 +203,7 @@ export interface RadarData {
   board_size: number;
   live_size: number;
   peer_global_median: number;
+  peer_table: PeerTableEntry[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -211,10 +228,13 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
-/** The median of a sorted-ascending array (the array is sorted in place). */
+/** The median of a sorted-ascending array (the array is sorted in place):
+    for an even count, the average of the two middle values — never the
+    upper middle alone, which would overstate every median by one step. */
 function medianOf(values: number[]): number {
   values.sort((a, b) => a - b);
-  return values[Math.floor(values.length / 2)]!;
+  const mid = values.length >> 1;
+  return values.length % 2 === 1 ? values[mid]! : (values[mid - 1]! + values[mid]!) / 2;
 }
 
 /** A whole day count from `from` to `to`, clamped at zero; null when either date is absent or bad. */
@@ -273,41 +293,71 @@ export function plausibilityOf(p: SnapshotProtocol, model: ModelConstants): numb
 }
 
 /** One category's peer evidence: how many live-token protocols priced it,
-    their raw median multiple, and the shrunk multiple the model applies. */
+    their raw median multiple, the shrunk multiple the model applies, and the
+    peers themselves by name — so the dashboard can name who priced a row. */
 export interface PeerEvidence {
   multiple: number;
   n: number;
   rawMedian: number;
+  peers: { name: string; ratio: number }[];
+}
+
+/** One row of the dashboard's peer table: a category's evidence, whole. */
+export interface PeerTableEntry {
+  category: string;
+  n: number;
+  rawMedian: number;
+  multiple: number;
+  peers: { name: string; ratio: number }[];
 }
 
 /**
  * The peer multiples of the snapshot: for every category, the shrunk median of
  * mcap_usd / tvl_usd over its live-token protocols, pulled toward the global
  * median by the shrinkage constant and clamped. Categories with no live peer
- * read the global median. The evidence (count and raw median) travels with
- * each multiple so the dashboard can show the peers behind the number.
+ * read the global median. The evidence (count, raw median and the peers by
+ * name) travels with each multiple so the dashboard can show the peers behind
+ * the number.
+ *
+ * Two guards keep one wild quote from pricing a whole category: a live
+ * protocol whose market-cap/TVL ratio is above peer_max_ratio (10x) is not
+ * a peer at all — above 10x the ratio is a micro-float artefact, not a market
+ * multiple (it removes Rain at 400x, the sole Prediction Market peer, and six
+ * other quotes above 10x). The median itself is the true median: for an even
+ * count, the average of the two middle values.
  */
 export function peerMultiples(
   snapshot: Snapshot,
   model: ModelConstants,
 ): { byCategory: Map<string, number>; detail: Map<string, PeerEvidence>; globalMedian: number } {
   const live = snapshot.protocols.filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
-  const all = live.map((p) => p.mcap_usd! / p.tvl_usd);
+  const ratioOf = (p: SnapshotProtocol): number => p.mcap_usd! / p.tvl_usd;
+  const usable = live.filter((p) => ratioOf(p) <= model.peer_max_ratio);
+  const all = usable.map(ratioOf);
   const globalMedian = all.length > 0 ? medianOf(all) : 0.25;
-  const byCat = new Map<string, number[]>();
-  for (const p of live) {
+  const byCat = new Map<string, SnapshotProtocol[]>();
+  for (const p of usable) {
     const key = p.category ?? '(none)';
     const arr = byCat.get(key);
-    if (arr === undefined) byCat.set(key, [p.mcap_usd! / p.tvl_usd]);
-    else arr.push(p.mcap_usd! / p.tvl_usd);
+    if (arr === undefined) byCat.set(key, [p]);
+    else arr.push(p);
   }
   const byCategory = new Map<string, number>();
   const detail = new Map<string, PeerEvidence>();
-  for (const [key, values] of byCat) {
+  for (const [key, peers] of byCat) {
+    const values = peers.map(ratioOf);
     const med = medianOf(values);
     const shrunk = (values.length * med + model.shrinkage_k * globalMedian) / (values.length + model.shrinkage_k);
-    byCategory.set(key, clamp(shrunk, model.peer_floor, model.peer_cap));
-    detail.set(key, { multiple: clamp(shrunk, model.peer_floor, model.peer_cap), n: values.length, rawMedian: med });
+    const multiple = clamp(shrunk, model.peer_floor, model.peer_cap);
+    byCategory.set(key, multiple);
+    detail.set(key, {
+      multiple,
+      n: values.length,
+      rawMedian: med,
+      peers: peers
+        .map((p) => ({ name: p.name, ratio: round4(ratioOf(p)) }))
+        .sort((a, b) => b.ratio - a.ratio),
+    });
   }
   return { byCategory, detail, globalMedian };
 }
@@ -358,9 +408,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   const scored = [...chosen.values()].map((p) => {
     const key = p.category ?? '(none)';
     const peer = byCategory.get(key) ?? clamp(globalMedian, model.peer_floor, model.peer_cap);
-    const ev = detail.get(key) ?? { multiple: peer, n: 0, rawMedian: globalMedian };
+    const ev = detail.get(key) ?? { multiple: peer, n: 0, rawMedian: globalMedian, peers: [] };
     const v = impliedValue(p, snapshot.as_of, model, peer);
-    return { p, peer, ev, v };
+    const growthSpike = finite(p.change_7d, 0) > model.spike_growth_pct;
+    return { p, peer, ev, v, growthSpike };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -384,6 +435,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       peer_raw_median: round4(s.ev.rawMedian),
       plausibility: s.v.plaus,
       growth_pct: round4(s.v.growthPct),
+      growth_spike: s.growthSpike,
       growth_multiplier: round4(s.v.growthMult),
       tenure_multiplier: round4(s.v.tenureMult),
       chain_multiplier: round4(s.v.chainMult),
@@ -408,11 +460,73 @@ function chainOf(p: SnapshotProtocol): string {
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
 function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
+  if (p.tvl_usd >= 2_000_000_000) return 200;
   if (p.tvl_usd >= 1_000_000_000) return 150;
   if (p.tvl_usd >= 100_000_000) return 100;
   return 50;
 }
+
+/** The gas asset of a chain, for the setup step. */
+function gasAssetFor(chain: string): string {
+  const c = chain.toLowerCase();
+  if (c === 'solana') return 'SOL';
+  if (c === 'sui') return 'SUI';
+  if (c === 'aptos') return 'APT';
+  if (c === 'near') return 'NEAR';
+  if (c === 'bitcoin') return 'BTC';
+  if (c === 'cosmos' || c === 'osmosis') return 'ATOM';
+  if (c === 'ton') return 'TON';
+  if (c === 'binance') return 'BNB';
+  if (c === 'hyperliquid l1') return 'HYPE';
+  if (c === 'monad') return 'MON';
+  if (c === 'stellar') return 'XLM';
+  if (c === 'flare') return 'FLR';
+  if (c === 'polygon') return 'POL';
+  if (c === 'provenance') return 'HASH';
+  if (c === 'plasma') return 'XPL';
+  if (c === 'avalanche') return 'AVAX';
+  if (c === 'algorand') return 'ALGO';
+  if (c === 'ripple') return 'XRP';
+  if (c === 'mantle') return 'MNT';
+  if (c === 'tron') return 'TRX';
+  if (c === 'bittensor') return 'TAO';
+  if (c === 'mezo') return 'BTC';
+  if (c === 'ronin') return 'RON';
+  if (c === 'kava') return 'KAVA';
+  if (c === 'berachain') return 'BERA';
+  if (c === 'stacks') return 'STX';
+  return 'ETH';
+}
+
+/**
+ * Named corrections: the rare rows where the category template would state
+ * something factually wrong about the product itself. Two rows only, each
+ * disclosed here — the category template covers everything else.
+ */
+const NAMED_ACTIONS: Record<string, (capital: number, chain: string) => string> = {
+  // USDD is a stablecoin minted against collateral, not a borrow market:
+  // the action is to mint and hold USDD, watching the $1 peg.
+  usdd: (capital, chain) => `Mint $${capital} of USDD through USDD on ${chain} and hold it while watching the $1 peg.`,
+  // Bittensor dTAO is a subnet-staking market, not a liquidity pool: the
+  // action is to stake TAO into a dTAO subnet.
+  'bittensor-dtao': (capital, chain) =>
+    `Stake $${capital} of TAO into a Bittensor dTAO subnet on ${chain} and keep the stake earning.`,
+};
+
+/** Named weekly habits, for the same two rows: their category template's
+    weekly habit contradicts the named action above. */
+const NAMED_WEEKLY: Record<string, (chain: string) => string> = {
+  usdd: () => `Each week, check the USDD peg against $1 and the collateral backing it.`,
+  'bittensor-dtao': () => `Each week, check the dTAO subnet rewards and restake them into the subnet.`,
+};
+
+/** Named holds, for the same two rows: hold what the named action holds. */
+const NAMED_HOLD: Record<string, (hold: number) => string> = {
+  usdd: (hold) =>
+    `Keep the USDD held for at least ${hold} days, watching the $1 peg, so the activity is counted in more than one snapshot.`,
+  'bittensor-dtao': (hold) =>
+    `Keep the TAO staked in the dTAO subnet for at least ${hold} days so the activity is counted in more than one snapshot.`,
+};
 
 /** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
 function holdDaysFor(age: number | null): number {
@@ -426,8 +540,39 @@ function holdDaysFor(age: number | null): number {
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
+  const named = NAMED_ACTIONS[p.slug];
+  if (named !== undefined) return named(capital, chain);
+  // On Bitcoin the asset is BTC, never a USDC deposit: lock BTC as
+  // collateral or hold the BTC-pegged position.
+  if (chain === 'Bitcoin' && (c.includes('anchor btc') || c.includes('decentralized btc') || c.includes('btc'))) {
+    return `Lock $${capital} of BTC through ${name} on Bitcoin and hold the BTC-pegged position.`;
+  }
+  if (chain === 'Bitcoin' && (c.includes('lend') || c.includes('cdp') || c.includes('collateral'))) {
+    return `Lock $${capital} of BTC as collateral with ${name} on Bitcoin, mint a small amount of its stablecoin, and keep the position open.`;
+  }
+  if (c.includes('liquidity manager')) {
+    return `Deposit $${capital} of USDC into the ${name} managed vault on ${chain} and let it rebalance the range for you.`;
+  }
+  if (c.includes('crypto card')) {
+    return `Order the ${name} card, load it with $${capital} of USDC on ${chain}, and spend a small amount with it.`;
+  }
+  if (c.includes('otc marketplace')) {
+    return `Place one $${capital} OTC order through ${name} on ${chain} and settle it in the app.`;
+  }
+  if (c.includes('farm')) {
+    return `Deposit $${capital} of USDC into the ${name} farm on ${chain} and keep the position staked.`;
+  }
+  if (c.includes('cedefi')) {
+    return `Deposit $${capital} of USDC into the ${name} CeDeFi vault on ${chain} and keep it under custody there.`;
+  }
+  if (c.includes('governance')) {
+    return `Deposit $${capital} of USDC into ${name} on ${chain} and vote on one live proposal with the position.`;
+  }
+  if (c.includes('indexes')) {
+    return `Buy $${capital} of the ${name} index token on ${chain} and hold it through the next rebalance.`;
+  }
   if (c.includes('risk curator') || c.includes('curator') || c.includes('allocator')) {
-    return `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares while the curator allocates them.`;
+    return `Deposit $${capital} into the ${name} vault on ${chain} and keep the shares while the curator allocates them.`;
   }
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
     return `Supply $${capital} of USDC to ${name} on ${chain}, borrow a small amount against it, and keep the position open.`;
@@ -455,6 +600,8 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 
 /** The weekly habit that keeps a farm alive, specific to what the protocol does. */
 function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
+  const named = NAMED_WEEKLY[p.slug];
+  if (named !== undefined) return named(chain);
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
@@ -490,11 +637,40 @@ function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
   if (c.includes('payment')) {
     return `Each week, route one real payment through ${name} on ${chain} instead of batching them all at once.`;
   }
+  if (c.includes('liquidity manager')) {
+    return `Each week, check the ${name} vault's range on ${chain} and let it rebalance rather than withdrawing.`;
+  }
+  if (c.includes('farm')) {
+    return `Each week, harvest the ${name} farm rewards on ${chain} and stake them back into the farm.`;
+  }
+  if (c.includes('cedefi')) {
+    return `Each week, check the ${name} CeDeFi vault balance and custody statement on ${chain}.`;
+  }
+  if (c.includes('governance')) {
+    return `Each week, vote on one live ${name} proposal so the position shows governance activity.`;
+  }
+  if (c.includes('crypto card')) {
+    return `Each week, spend a small amount with the ${name} card so the account shows real usage.`;
+  }
+  if (c.includes('anchor btc') || c.includes('decentralized btc') || c.includes('btc')) {
+    return `Each week, check the BTC peg on ${name} and top the position up if it drifted.`;
+  }
+  if (c.includes('otc marketplace')) {
+    return `Each week, check the ${name} OTC desk on ${chain} for a new listing to quote.`;
+  }
+  if (c.includes('indexes')) {
+    return `Each week, check the ${name} index rebalance and leave the position tracking it.`;
+  }
+  if (c.includes('chain')) {
+    return `Each week, use ${name}'s native app on ${chain} once so the account stays active.`;
+  }
   return `Make one qualifying action each week on ${name}, such as a deposit, a borrow, a swap or a vote.`;
 }
 
 /** How long to hold, in the words of what is actually held. */
 function holdTextFor(p: SnapshotProtocol, hold: number): string {
+  const named = NAMED_HOLD[p.slug];
+  if (named !== undefined) return named(hold);
   const c = (p.category ?? '').toLowerCase();
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
     return `Keep the supply and the small borrow open for at least ${hold} days so the activity is counted in more than one snapshot.`;
@@ -510,6 +686,48 @@ function holdTextFor(p: SnapshotProtocol, hold: number): string {
   }
   if (c.includes('bridge')) {
     return `Keep using the bridged funds for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('risk curator') || c.includes('curator') || c.includes('allocator')) {
+    return `Keep the vault shares with ${p.name} for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('liquidity manager')) {
+    return `Keep the funds in the managed vault for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('farm')) {
+    return `Keep the farm position staked for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('rwa')) {
+    return `Keep the yield-bearing asset for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('insurance')) {
+    return `Keep the cover active for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('stable')) {
+    return `Keep the stable asset held for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('payment')) {
+    return `Keep the payment channels on ${p.name} open for at least ${hold} days so the routing activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('cedefi')) {
+    return `Keep the funds in the CeDeFi vault for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('governance')) {
+    return `Keep the position and its votes with ${p.name} for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('crypto card')) {
+    return `Keep the card loaded and use it for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('anchor btc') || c.includes('decentralized btc') || c.includes('btc')) {
+    return `Keep the BTC-pegged position for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('otc marketplace')) {
+    return `Keep the OTC account with ${p.name} active for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('indexes')) {
+    return `Keep the index token for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  }
+  if (c.includes('chain')) {
+    return `Keep using ${p.name}'s native app for at least ${hold} days so the activity is counted in more than one snapshot.`;
   }
   return `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`;
 }
@@ -528,7 +746,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const secondChain = p.chains.length > 1 ? p.chains[1]! : null;
   return [
     {
-      text: `Use a fresh wallet that holds only the funds you plan to farm on ${chain}, and keep its seed phrase offline.`,
+      text: `Use a fresh wallet that holds only the funds you plan to farm on ${chain}, and keep its seed phrase offline. Fund it with a little ${gasAssetFor(chain)} for fees.`,
       cost: 'under $3 of gas for the first transaction',
       time: '5 minutes',
     },
@@ -538,10 +756,13 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '15 minutes to set up',
     },
     {
-      text:
-        secondChain === null
-          ? weeklyActionFor(p, chain)
-          : `Repeat the same action once on ${secondChain} too, so the activity shows on two chains.`,
+      text: (() => {
+        if (secondChain === null) return weeklyActionFor(p, chain);
+        const w = weeklyActionFor(p, secondChain);
+        return w.includes(secondChain)
+          ? w
+          : `${w} Do it on ${secondChain} too, so the activity shows on two chains.`;
+      })(),
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
@@ -551,7 +772,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: `${hold} days`,
     },
     {
-      text: `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes.`,
+      text: `Check ${p.name}'s official announcements for any points or rewards program and claim only from a link it publishes — many protocols run none, so never pay to claim.`,
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
     },
@@ -599,6 +820,7 @@ export function radarRow(row: BoardRow): RadarRow {
     peer_raw_median: row.model.peer_raw_median,
     plausibility: row.model.plausibility,
     growth_pct: row.model.growth_pct,
+    growth_spike: row.model.growth_spike,
     growth_multiplier: row.model.growth_multiplier,
     tenure_multiplier: row.model.tenure_multiplier,
     chain_multiplier: row.model.chain_multiplier,
@@ -610,7 +832,10 @@ export function radarRow(row: BoardRow): RadarRow {
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
-  const { globalMedian } = peerMultiples(snapshot, model);
+  const { globalMedian, detail } = peerMultiples(snapshot, model);
+  const peer_table: PeerTableEntry[] = [...detail.entries()]
+    .map(([category, ev]) => ({ category, n: ev.n, rawMedian: round4(ev.rawMedian), multiple: round4(ev.multiple), peers: ev.peers }))
+    .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1));
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -622,6 +847,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     board_size: board.length,
     live_size: live.length,
     peer_global_median: round4(globalMedian),
+    peer_table,
     rows: board.map(radarRow),
     live,
   };

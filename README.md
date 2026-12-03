@@ -14,13 +14,13 @@ No flat multiple, no TVL ranking. Each pre-token protocol is priced against the 
 implied value = TVL × peer multiple × plausibility × growth × tenure × chains
 ```
 
-- **Peer multiple** — the median market-cap/TVL of live-token protocols in the same category, shrunk toward the global median (0.223) with k=8 and clamped to [0.05, 1.0]. The snapshot carries market cap, not fully diluted value, so the multiple is market-cap/TVL. Every row records how many live peers priced it and their raw median, and the dashboard shows both — the number is replayable, never a black box.
+- **Peer multiple** — the median market-cap/TVL of live-token protocols in the same category, shrunk toward the global median (0.191) with k=8 and clamped to [0.05, 1.0]. The median is the true median (for an even count, the average of the two middle values), and a live protocol whose ratio is above 10× is not a peer at all — above 10× the ratio is a micro-float artefact, not a market multiple. The snapshot carries market cap, not fully diluted value, so the multiple is market-cap/TVL. Every row records how many live peers priced it, their raw median and their names, and the dashboard shows all three — the number is replayable, never a black box.
 - **Plausibility** — 0.5 for cross-chain bridges and staking pools (their token, if any, is a wrapper or a receipt); 1.0 otherwise. Wrapped, staked and bridged products of tokens that already trade are not ranked at all — the same rule that built the watchlist. That is why the board does not crown WBTC, a wrapped token that already trades.
 - **Growth** — the 7-day TVL change, clamped to −60%…+150%, at half weight.
 - **Tenure** — 0.85 + 0.30 × min(age, 1095 days) / 1095: a protocol that has run years with no token carries more pent-up launch value than one listed last month.
 - **Chains** — 1 + 0.04 × ln(chain count): more chains reach more farmers.
 
-The board ranks all 198 rankable pre-token protocols (the 40-protocol watchlist plus every other rankable one), strongest first. Rank 1 is Steakhouse Financial at $1.58B implied. The 24 live-token protocols are shown apart, at the market's own market caps — they are the peers the radar learns from.
+The board ranks all 198 rankable pre-token protocols (the 40-protocol watchlist plus every other rankable one), strongest first. Rank 1 is Steakhouse Financial at $1.49B implied. The 24 live-token protocols are shown apart, at the market's own market caps — they are the peers the radar learns from.
 
 ## The dashboard
 
