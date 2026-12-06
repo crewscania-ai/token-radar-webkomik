@@ -45,11 +45,19 @@
   $('asof').textContent = DATA.as_of;
   $('src').textContent = DATA.source;
   $('method').innerHTML =
-    'Implied value = TVL × <b>peer multiple</b> × plausibility × growth × tenure × chains. ' +
-    'The peer multiple is the median market-cap/TVL of live-token protocols in the same category ' +
-    '(shrunk toward the global median ' + DATA.peer_global_median.toFixed(3) +
-    ' with k=' + DATA.model.shrinkage_k + ', clamped to [' + DATA.model.peer_floor + ', ' + DATA.model.peer_cap +
-    ']), computed from this snapshot — no name is ever special-cased. ' +
+    'Implied value = 10^(' + DATA.size_curve.a.toFixed(3) + ' + ' + DATA.size_curve.b.toFixed(3) +
+    ' × log10 TVL) × plausibility × growth × tenure × chains. ' +
+    'The size curve is fitted to this snapshot: log10(market cap) = ' + DATA.size_curve.a.toFixed(3) + ' + ' +
+    DATA.size_curve.b.toFixed(3) + ' × log10(TVL), fitted on ' + DATA.size_curve.n +
+    ' live-token protocols (exchanges excluded — a centralised exchange’s multiple is not a DeFi multiple), ' +
+    'R² ' + DATA.size_curve.r2.toFixed(2) + ', residual σ ' + DATA.size_curve.sigma.toFixed(3) +
+    ' (one band = ×/÷ ' + DATA.size_curve.band_factor.toFixed(2) + '). ' +
+    'A slope near 0.5 means a 10× bigger TVL is worth only about 3× as much — the ranking is no longer ' +
+    'a TVL table with a multiple pasted on it. ' +
+    'The peer multiple beside each row is the old model’s evidence, kept as a check: the median market-cap/TVL ' +
+    'of live-token protocols in the same category (shrunk toward the global median ' +
+    DATA.peer_global_median.toFixed(3) + ' with k=' + DATA.model.shrinkage_k + ', clamped to [' +
+    DATA.model.peer_floor + ', ' + DATA.model.peer_cap + ']), computed from this snapshot — no name is ever special-cased. ' +
     'The median is the true median (for an even count, the average of the two middle values), and a ' +
     'live protocol whose ratio is above ' + DATA.model.peer_max_ratio +
     '× is not a peer at all: above 10× the ratio is a micro-float artefact, not a market multiple. ' +
@@ -132,6 +140,7 @@
         '<td class="num">' + money(r.tvl_usd) + '</td>' +
         '<td class="num">' + pct(r.change_7d) + '</td>' +
         '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td>' +
+        '<td class="num">' + ratioFmt(r.curve_multiple) + '×</td>' +
         '<td class="num">' + r.peer_multiple.toFixed(2) + '×</td>' +
         '<td class="num">' + ageCell(r) + '</td>' +
         '<td class="num">' + bandCell(r) + '</td></tr>';
@@ -161,29 +170,24 @@
       DATA.peer_global_median.toFixed(3) + '.';
   }
 
-  // What this row would be worth at the raw peer median and at the global
-  // median instead of its shrunk multiple: the range the pricing is sure of.
-  // Bounds only; null when the row is not priced by exactly one peer.
-  function peerRangeBounds(r) {
-    if (r.peer_n !== 1) return null;
-    var base = r.tvl_usd * r.plausibility * r.growth_multiplier * r.tenure_multiplier * r.chain_multiplier;
-    var atRaw = Math.max(1, Math.round(base * r.peer_raw_median));
-    var atGlobal = Math.max(1, Math.round(base * DATA.peer_global_median));
-    return { lo: Math.min(atRaw, atGlobal), hi: Math.max(atRaw, atGlobal) };
+  // What the fitted curve alone says this row is worth, before the factors:
+  // the curve's multiple for this TVL, and the band one residual standard
+  // deviation of the fit puts around the value (×/÷ the band factor).
+  function curveLine(r) {
+    var base = r.curve_multiple * r.tvl_usd;
+    return 'Size curve ' + r.curve_multiple.toFixed(3) + '× for this TVL — 10^(' +
+      DATA.size_curve.a.toFixed(3) + ' + ' + DATA.size_curve.b.toFixed(3) + ' × log10 ' + money(r.tvl_usd) +
+      ') = ' + money(base) + ' before the factors.';
   }
 
-  function peerRange(r) {
-    if (r.peer_n === 0) {
-      return 'No peer at all: this value is the global median ' + DATA.peer_global_median.toFixed(3) +
-        ' applied to this TVL — the first live peer in this category would move it.';
-    }
-    var b = peerRangeBounds(r);
-    if (!b) return '';
-    return 'Thin evidence: priced by 1 peer — treat this value as a wide range, ' + money(b.lo) + ' to ' + money(b.hi) + '.';
+  function bandNote(r) {
+    return 'Value band ' + money(r.band_lo) + ' to ' + money(r.band_hi) +
+      ': one residual standard deviation of the fitted curve (×/÷ ' +
+      DATA.size_curve.band_factor.toFixed(2) + '), so a launch priced like its peers usually lands inside.';
   }
 
   // Board columns: how long the protocol has gone with no token, and the
-  // value band the pricing is sure of (peerRange's bounds, shortened).
+  // value band the fitted curve is sure of (one sigma, shortened).
   function ageCell(r) {
     return (r.age_days === null || r.age_days === undefined) ? '—' : r.age_days + 'd';
   }
@@ -196,10 +200,8 @@
     return '$' + n;
   }
   function bandCell(r) {
-    if (r.peer_n === 0) return 'no peer';
-    var b = peerRangeBounds(r);
-    if (!b) return '—';
-    return moneyShort(b.lo) + '–' + moneyShort(b.hi);
+    if (r.band_lo === undefined || r.band_hi === undefined) return '—';
+    return moneyShort(r.band_lo) + '–' + moneyShort(r.band_hi);
   }
 
   function renderDetail(slug) {
@@ -211,12 +213,13 @@
     }
     selected = slug;
     var steps = (r.farm_steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
-    var range = peerRange(r);
+    var range = bandNote(r);
     var spike = r.growth_spike
       ? '<p class="note">7-day TVL change looks like a data spike (' + (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) +
         '%); growth is clamped to +' + DATA.model.growth_cap + '%, so the spike does not price the row.</p>'
       : '';
-    var check = 'Check: ' + money(r.tvl_usd) + ' × ' + r.peer_multiple.toFixed(3) + ' × ' + r.plausibility.toFixed(2) +
+    var check = 'Check: 10^(' + DATA.size_curve.a.toFixed(3) + ' + ' + DATA.size_curve.b.toFixed(3) + ' × log10 ' +
+      money(r.tvl_usd) + ') × ' + r.plausibility.toFixed(2) +
       ' × ' + r.growth_multiplier.toFixed(3) + ' × ' + r.tenure_multiplier.toFixed(3) + ' × ' +
       r.chain_multiplier.toFixed(3) + ' = ' + money(r.implied_value_usd) + '.';
     box.innerHTML =
@@ -225,12 +228,15 @@
       '<p class="note">Rank #' + r.rank + ' · ' + esc(r.category || 'uncategorised') + ' · ' +
       (r.age_days === null ? 'age unknown' : r.age_days + ' days with no token') + ' · ' +
       (watch.has(r.slug) ? 'on the watchlist' : 'below the watchlist floor') + '</p>' +
+      '<p class="note">' + curveLine(r) + '</p>' +
       '<p class="note">' + peerLine(r) + '</p>' +
       (range ? '<p class="note warn">' + range + '</p>' : '') +
       spike +
       '<dl class="kv">' +
       '<dt>TVL</dt><dd>' + money(r.tvl_usd) + '</dd>' +
       '<dt>7-day change</dt><dd>' + pct(r.change_7d) + '</dd>' +
+      '<dt>Curve multiple</dt><dd>' + r.curve_multiple.toFixed(3) + '×</dd>' +
+      '<dt>Value band</dt><dd>' + money(r.band_lo) + '–' + money(r.band_hi) + '</dd>' +
       '<dt>Peer multiple</dt><dd>' + r.peer_multiple.toFixed(3) + '×</dd>' +
       '<dt>Plausibility</dt><dd>' + r.plausibility.toFixed(2) + '×</dd>' +
       '<dt>Growth</dt><dd>' + r.growth_multiplier.toFixed(3) + '× (' + (r.growth_pct > 0 ? '+' : '') + r.growth_pct.toFixed(1) + '%)</dd>' +
@@ -290,6 +296,7 @@
   function renderWorked() {
     var r = rows[0];
     if (!r) { $('worked').textContent = ''; return; }
+    var base = r.curve_multiple * r.tvl_usd;
     var peerBit = r.peer_n === 0
       ? 'no live peer — global median ' + DATA.peer_global_median.toFixed(3) + '×'
       : r.peer_n + ' peer' + (r.peer_n === 1 ? '' : 's') + ', ' + r.peer_raw_median.toFixed(3) + '× raw';
@@ -300,12 +307,14 @@
       ? 'age unknown'
       : r.age_days + ' days with no token';
     $('worked').textContent =
-      'Worked example — rank 1 ' + r.name + ': ' + money(r.tvl_usd) + ' TVL × ' +
-      r.peer_multiple.toFixed(3) + ' peer (' + peerBit + ') × ' + r.plausibility.toFixed(2) +
+      'Worked example — rank 1 ' + r.name + ': the size curve gives ' + money(base) + ' for ' + money(r.tvl_usd) +
+      ' TVL (10^(' + DATA.size_curve.a.toFixed(3) + ' + ' + DATA.size_curve.b.toFixed(3) + ' × log10 TVL)) × ' +
+      r.plausibility.toFixed(2) +
       ' plausibility × ' + r.growth_multiplier.toFixed(3) + ' growth (' + growthBit + ') × ' +
       r.tenure_multiplier.toFixed(3) + ' tenure (' + ageBit + ') × ' +
       r.chain_multiplier.toFixed(3) + ' chains (' + r.chains.length + ' chains) = ' +
-      money(r.implied_value_usd) + '. Every row’s detail view shows the same worked multiplication for that row.';
+      money(r.implied_value_usd) + '. Curve: ' + r.curve_multiple.toFixed(3) + '× · peer category: ' +
+      r.peer_multiple.toFixed(3) + '× (' + peerBit + '). Every row’s detail view shows the same worked multiplication for that row.';
   }
 
   $('rows').addEventListener('click', function (ev) {

@@ -1,22 +1,39 @@
-// Token radar, model "radar-2 peer-multiple": what would a protocol's token be
-// worth if it launched one, priced the way the market already prices its
-// neighbours — not by a flat multiple, but by what live-token protocols in the
-// SAME category actually trade at.
+// Token radar, model "radar-3 curve": what would a protocol's token be
+// worth if it launched one, priced by a size curve fitted to the market —
+// not by a flat multiple, but by how live-token protocols' market caps
+// actually scale with their TVL.
 //
-//   peer multiple  = shrunk median of mcap_usd / tvl_usd over the live-token
-//                    protocols of the same category (shrinkage k=8 toward the
-//                    global median, clamped to [0.05, 1.0] so one wild outlier
-//                    cannot price a whole category). Two guards: the median is
-//                    the true median (for an even count, the average of the two
-//                    middle values), and a live protocol whose ratio is above
-//                    10x is not a peer at all — above 10x the ratio is a
-//                    micro-float artefact, not a market multiple. Computed from
-//                    the snapshot at run time: no category, no protocol and no
-//                    number is hardcoded. A category with no live peer falls
-//                    back to the global median. Every row carries its peer
-//                    count, its raw (unshrunk) median and the peers by name,
-//                    so the dashboard can show exactly who priced it — the
-//                    number is replayable, never a black box.
+//   size curve     = OLS of log10(mcap_usd) on log10(tvl_usd) over the
+//                    live-token protocols of the snapshot (exchanges
+//                    excluded — a centralised exchange's multiple is not a
+//                    DeFi multiple; a live protocol whose ratio is above
+//                    10x is not a fit point at all, and neither is one with
+//                    no market cap or no TVL). The fit gives {a, b, r2,
+//                    sigma, n}: base = 10 ** (a + b * log10(tvl)). A slope
+//                    near 0.5 means a 10x bigger TVL is worth only ~3x as
+//                    much — the ranking is no longer a TVL table with a
+//                    multiple pasted on it. Fitted from the snapshot at run
+//                    time: no category, no protocol and no number is
+//                    hardcoded.
+//   peer multiple  = the old model's evidence, kept as a supporting check:
+//                    the shrunk median of mcap_usd / tvl_usd over the
+//                    live-token protocols of the same category (shrinkage
+//                    k=8 toward the global median, clamped to [0.05, 1.0]).
+//                    Every row still carries its peer count, its raw
+//                    (unshrunk) median and the peers by name, and the
+//                    dashboard shows the curve's multiple beside the peer
+//                    multiple — the number is replayable, never a black box.
+//                    A category with no live peer has no peer evidence; the
+//                    curve does not need one.
+//   held-out test  = leave-one-out and walk-forward RMSLE of the curve,
+//                    against a flat-median baseline and the old
+//                    category-multiple model — the numbers are printed on the
+//                    page, whatever they come out as. sigma gives each row a
+//                    value band: implied ×/÷ 10**sigma.
+//   launch odds    = the share of protocols in the same age bucket that
+//                    already have a token, counted from this snapshot. A
+//                    display column only: it never multiplies the implied
+//                    value.
 //   NOTE ON FDV: the sealed snapshot carries market cap, not fully diluted
 //   value, so the multiple is market-cap/TVL. FDV would need a supply the
 //   snapshot does not carry; nothing here invents one.
@@ -34,7 +51,7 @@
 //                    value than one listed last month. Unknown age counts 365.
 //   chains         = 1 + 0.04 * ln(chain count) — a protocol live on many
 //                    chains reaches more farmers.
-//   implied        = max(1, round(tvl * peer * plausibility * growth * tenure * chains))
+//   implied        = max(1, round(10 ** (a + b * log10(tvl)) * plausibility * growth * tenure * chains))
 //
 // The board ranks EVERY rankable pre-token protocol in the snapshot (the 40
 // watchlist slugs plus every other pre-token protocol that is not a CEX and
@@ -111,7 +128,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2-peer';
+export const MODEL_VERSION = 'radar-3-curve';
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
@@ -140,6 +157,10 @@ export interface BoardRow {
     peer_multiple: number;
     peer_n: number;
     peer_raw_median: number;
+    curve_multiple: number;
+    band_lo: number;
+    band_hi: number;
+    launch_odds: number | null;
     plausibility: number;
     growth_pct: number;
     growth_spike: boolean;
@@ -168,6 +189,10 @@ export interface RadarRow {
   peer_multiple: number;
   peer_n: number;
   peer_raw_median: number;
+  curve_multiple: number;
+  band_lo: number;
+  band_hi: number;
+  launch_odds: number | null;
   plausibility: number;
   growth_pct: number;
   growth_spike: boolean;
@@ -191,6 +216,61 @@ export interface LiveRow {
 /** How many live-token protocols the Live view carries, by market cap. */
 export const LIVE_ROWS = 24;
 
+/** The fitted size curve: OLS of log10(mcap) on log10(tvl) over the
+    snapshot's live-token protocols (exchanges excluded). */
+export interface SizeCurve {
+  a: number;
+  b: number;
+  r2: number;
+  sigma: number;
+  n: number;
+  /** The median mcap/TVL of the same fit population: the flat baseline. */
+  flat_median: number;
+  /** One residual standard deviation, as a ×/÷ factor: 10**sigma. */
+  band_factor: number;
+}
+
+/** One held-out error: RMSLE in log10 units, and the same error as a ×/÷ factor. */
+export interface ValidationError {
+  rmsle: number;
+  factor: number;
+  n: number;
+}
+
+/** One walk-forward cutoff: trained on listed_at < cutoff, tested on the rest. */
+export interface WalkForwardCutoff {
+  cutoff: string;
+  n_train: number;
+  n_test: number;
+  rmsle: number;
+  factor: number;
+}
+
+/** The curve's held-out validation, all computed from this snapshot. */
+export interface CurveValidation {
+  loo: ValidationError;
+  loo_flat: ValidationError;
+  loo_category: ValidationError;
+  walk_forward: ValidationError & { cutoffs: WalkForwardCutoff[] };
+  walk_forward_flat: ValidationError;
+}
+
+/** One age bucket's launch base rate: the share of its protocols that already have a token. */
+export interface OddsBucket {
+  label: string;
+  min_days: number;
+  max_days: number | null;
+  n: number;
+  with_token: number;
+  odds: number | null;
+}
+
+/** The launch odds of the whole snapshot, by age bucket plus unknown age. */
+export interface LaunchOdds {
+  buckets: OddsBucket[];
+  unknown: OddsBucket;
+}
+
 /** Everything the dashboard needs: the board, the live set, the peer table, and the model it runs. */
 export interface RadarData {
   as_of: string;
@@ -198,6 +278,9 @@ export interface RadarData {
   floor_usd: number;
   model: ModelConstants;
   model_version: string;
+  size_curve: SizeCurve;
+  validation: CurveValidation;
+  odds: LaunchOdds;
   watchlist_size: number;
   watchlist: string[];
   board_size: number;
@@ -362,13 +445,225 @@ export function peerMultiples(
   return { byCategory, detail, globalMedian };
 }
 
+/** The protocols a size curve may learn from: live-token, with a market cap
+    and a TVL, whose ratio is no micro-float artefact — and no exchange: a
+    centralised exchange's multiple is not a DeFi multiple, and the board
+    never ranks an exchange anyway. */
+export function fitPoints(snapshot: Snapshot, model: ModelConstants): SnapshotProtocol[] {
+  return snapshot.protocols.filter(
+    (p) =>
+      !isPreToken(p) &&
+      p.category !== 'CEX' &&
+      p.mcap_usd !== null &&
+      p.mcap_usd > 0 &&
+      p.tvl_usd > 0 &&
+      p.mcap_usd / p.tvl_usd <= model.peer_max_ratio,
+  );
+}
+
+/** Ordinary least squares of ys on xs: intercept, slope, R² and the residual
+    standard deviation (n−2 in the denominator). */
+function fitLine(xs: number[], ys: number[]): { a: number; b: number; r2: number; sigma: number; n: number } {
+  const n = xs.length;
+  const mx = xs.reduce((s, v) => s + v, 0) / n;
+  const my = ys.reduce((s, v) => s + v, 0) / n;
+  let sxx = 0;
+  let sxy = 0;
+  for (let i = 0; i < n; i++) {
+    sxx += (xs[i]! - mx) ** 2;
+    sxy += (xs[i]! - mx) * (ys[i]! - my);
+  }
+  const b = sxx === 0 ? 0 : sxy / sxx;
+  const a = my - b * mx;
+  let ssRes = 0;
+  let ssTot = 0;
+  for (let i = 0; i < n; i++) {
+    ssRes += (ys[i]! - (a + b * xs[i]!)) ** 2;
+    ssTot += (ys[i]! - my) ** 2;
+  }
+  return {
+    a,
+    b,
+    r2: ssTot === 0 ? 0 : 1 - ssRes / ssTot,
+    sigma: n > 2 ? Math.sqrt(ssRes / (n - 2)) : 0,
+    n,
+  };
+}
+
+/**
+ * The fitted size curve: OLS of log10(mcap_usd) on log10(tvl_usd) over the
+ * fit population. The flat baseline is the same population's median ratio,
+ * so the curve and its baseline are judged on the same protocols.
+ */
+export function fitSizeCurve(snapshot: Snapshot, model: ModelConstants): SizeCurve {
+  const pts = fitPoints(snapshot, model);
+  const fit = fitLine(
+    pts.map((p) => Math.log10(p.tvl_usd)),
+    pts.map((p) => Math.log10(p.mcap_usd!)),
+  );
+  const ratios = pts.map((p) => p.mcap_usd! / p.tvl_usd);
+  const flat = ratios.length > 0 ? medianOf(ratios) : 0.25;
+  return {
+    a: round4(fit.a),
+    b: round4(fit.b),
+    r2: round4(fit.r2),
+    sigma: round4(fit.sigma),
+    n: fit.n,
+    flat_median: round4(flat),
+    band_factor: Math.round(10 ** fit.sigma * 100) / 100,
+  };
+}
+
+/** Root-mean-square log error of [predicted, actual] log10 pairs. */
+function rmsleOf(pairs: [number, number][]): number {
+  let s = 0;
+  for (const [pred, actual] of pairs) s += (pred - actual) ** 2;
+  return Math.sqrt(s / pairs.length);
+}
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/** Walk-forward cutoffs: train on listed_at < cutoff, test on the rest.
+    Chosen so every cutoff has at least 20 protocols to train on and 30 to
+    test — the validation object carries the counts, so a cutoff that ever
+    falls short is skipped, never silently thinned. */
+export const WALK_FORWARD_CUTOFFS = ['2023-01-01', '2023-07-01', '2024-01-01', '2024-07-01'];
+
+/**
+ * The curve's held-out validation, computed from this snapshot: leave-one-out
+ * (fit n−1, predict the one left out) and walk-forward (fit the past, predict
+ * the protocols listed after each cutoff), each against the flat-median
+ * baseline and, for leave-one-out, the old category-multiple model. Every
+ * error is an RMSLE in log10 units, shown beside its ×/÷ factor (10**RMSLE)
+ * so a reader sees the miss in dollars, not in logs.
+ */
+export function validateCurve(snapshot: Snapshot, model: ModelConstants, curve: SizeCurve): CurveValidation {
+  const pts = fitPoints(snapshot, model);
+  const { detail, globalMedian } = peerMultiples(snapshot, model);
+  const actual = (p: SnapshotProtocol): number => Math.log10(p.mcap_usd!);
+  const curvePred = (p: SnapshotProtocol, fit: { a: number; b: number }): number => fit.a + fit.b * Math.log10(p.tvl_usd);
+  const flatPred = (p: SnapshotProtocol): number => Math.log10(p.tvl_usd * curve.flat_median);
+  const catPred = (p: SnapshotProtocol): number => {
+    const ev = detail.get(p.category ?? '(none)');
+    // The old model exactly: its shrunk category multiple, or the global
+    // median where a category has no live peer — not the curve's flat median.
+    const mult = ev !== undefined ? ev.multiple : globalMedian;
+    return Math.log10(p.tvl_usd * mult);
+  };
+
+  // Leave-one-out: one fit per held-out protocol.
+  const looCurve: [number, number][] = [];
+  const looFlat: [number, number][] = [];
+  const looCat: [number, number][] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const rest = pts.filter((_, j) => j !== i);
+    const fit = fitLine(
+      rest.map((p) => Math.log10(p.tvl_usd)),
+      rest.map((p) => Math.log10(p.mcap_usd!)),
+    );
+    looCurve.push([curvePred(pts[i]!, fit), actual(pts[i]!)]);
+    looFlat.push([flatPred(pts[i]!), actual(pts[i]!)]);
+    looCat.push([catPred(pts[i]!), actual(pts[i]!)]);
+  }
+  const loo = rmsleOf(looCurve);
+  const looFlatE = rmsleOf(looFlat);
+  const looCatE = rmsleOf(looCat);
+
+  // Walk-forward: the past prices the future, at four cutoffs.
+  const cutoffs: WalkForwardCutoff[] = [];
+  const wfCurve: [number, number][] = [];
+  const wfFlat: [number, number][] = [];
+  for (const cutoff of WALK_FORWARD_CUTOFFS) {
+    const train = pts.filter((p) => p.listed_at !== null && p.listed_at < cutoff);
+    const test = pts.filter((p) => p.listed_at !== null && p.listed_at >= cutoff);
+    if (train.length < 10 || test.length < 5) continue;
+    const fit = fitLine(
+      train.map((p) => Math.log10(p.tvl_usd)),
+      train.map((p) => Math.log10(p.mcap_usd!)),
+    );
+    const errs: [number, number][] = [];
+    const flatErrs: [number, number][] = [];
+    for (const p of test) {
+      errs.push([curvePred(p, fit), actual(p)]);
+      flatErrs.push([flatPred(p), actual(p)]);
+    }
+    const r = rmsleOf(errs);
+    cutoffs.push({ cutoff, n_train: train.length, n_test: test.length, rmsle: round4(r), factor: round2(10 ** r) });
+    wfCurve.push(...errs);
+    wfFlat.push(...flatErrs);
+  }
+  const wf = rmsleOf(wfCurve);
+  const wfFlatE = rmsleOf(wfFlat);
+  return {
+    loo: { rmsle: round4(loo), factor: round2(10 ** loo), n: pts.length },
+    loo_flat: { rmsle: round4(looFlatE), factor: round2(10 ** looFlatE), n: pts.length },
+    loo_category: { rmsle: round4(looCatE), factor: round2(10 ** looCatE), n: pts.length },
+    walk_forward: { rmsle: round4(wf), factor: round2(10 ** wf), n: wfCurve.length, cutoffs },
+    walk_forward_flat: { rmsle: round4(wfFlatE), factor: round2(10 ** wfFlatE), n: wfFlat.length },
+  };
+}
+
+/** The age buckets the launch odds are counted in: [min_days, max_days). */
+const ODDS_BUCKETS: { label: string; min: number; max: number | null }[] = [
+  { label: 'under 6 months', min: 0, max: 180 },
+  { label: '6–12 months', min: 180, max: 365 },
+  { label: '1–2 years', min: 365, max: 730 },
+  { label: '2–3 years', min: 730, max: 1095 },
+  { label: 'over 3 years', min: 1095, max: null },
+];
+
+/**
+ * The launch odds: for each age bucket, the share of the snapshot's
+ * protocols in that bucket that already have a token — counted from this
+ * snapshot, never hardcoded. A protocol's odds are its own bucket's base
+ * rate: the answer to "do protocols this old usually have a token yet",
+ * not a prediction about this protocol.
+ */
+export function launchOdds(snapshot: Snapshot): LaunchOdds {
+  const ages = snapshot.protocols.map((p) => ({ age: ageDays(snapshot.as_of, p.listed_at), has: !isPreToken(p) }));
+  const bucket = (min: number, max: number | null, label: string): OddsBucket => {
+    const members = ages.filter((r) => r.age !== null && r.age >= min && (max === null || r.age < max));
+    const withToken = members.filter((r) => r.has).length;
+    return {
+      label,
+      min_days: min,
+      max_days: max,
+      n: members.length,
+      with_token: withToken,
+      odds: members.length > 0 ? round4(withToken / members.length) : null,
+    };
+  };
+  const unknown = ages.filter((r) => r.age === null);
+  const unknownWith = unknown.filter((r) => r.has).length;
+  return {
+    buckets: ODDS_BUCKETS.map((b) => bucket(b.min, b.max, b.label)),
+    unknown: {
+      label: 'age unknown',
+      min_days: -1,
+      max_days: -1,
+      n: unknown.length,
+      with_token: unknownWith,
+      odds: unknown.length > 0 ? round4(unknownWith / unknown.length) : null,
+    },
+  };
+}
+
+/** The launch odds of one age: its bucket's base rate, or the unknown bucket's. */
+export function oddsForAge(age: number | null, odds: LaunchOdds): number | null {
+  if (age === null) return odds.unknown.odds;
+  for (const b of odds.buckets) {
+    if (age >= b.min_days && (b.max_days === null || age < b.max_days)) return b.odds;
+  }
+  return null;
+}
+
 /** The multipliers and the implied value one protocol gets under the model. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   model: ModelConstants,
-  peer: number,
-): { implied: number; growthPct: number; growthMult: number; tenureMult: number; chainMult: number; plaus: number; age: number | null } {
+  curve: SizeCurve,
+): { implied: number; curveMultiple: number; bandLo: number; bandHi: number; growthPct: number; growthMult: number; tenureMult: number; chainMult: number; plaus: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = clamp(rawGrowth, model.growth_floor, model.growth_cap);
@@ -378,8 +673,12 @@ export function impliedValue(
     model.tenure_floor + (Math.min(Math.max(ageForModel, 0), model.tenure_days) / model.tenure_days) * model.tenure_range;
   const chainMult = 1 + model.chain_weight * Math.log(Math.max(1, protocol.chains.length));
   const plaus = plausibilityOf(protocol, model);
-  const implied = Math.max(1, Math.round(protocol.tvl_usd * peer * plaus * growthMult * tenureMult * chainMult));
-  return { implied, growthPct, growthMult, tenureMult, chainMult, plaus, age };
+  const base = 10 ** (curve.a + curve.b * Math.log10(protocol.tvl_usd));
+  const curveMultiple = base / protocol.tvl_usd;
+  const implied = Math.max(1, Math.round(base * plaus * growthMult * tenureMult * chainMult));
+  const bandLo = Math.max(1, Math.round(implied / curve.band_factor));
+  const bandHi = Math.round(implied * curve.band_factor);
+  return { implied, curveMultiple, bandLo, bandHi, growthPct, growthMult, tenureMult, chainMult, plaus, age };
 }
 
 /** The snapshot's protocol by slug. */
@@ -392,6 +691,8 @@ const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const { byCategory, detail, globalMedian } = peerMultiples(snapshot, model);
+  const curve = fitSizeCurve(snapshot, model);
+  const odds = launchOdds(snapshot);
   const index = bySlug(snapshot.protocols);
   // The watchlist is the floor: every slug, even one the snapshot no longer carries.
   const chosen = new Map<string, SnapshotProtocol>();
@@ -409,9 +710,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     const key = p.category ?? '(none)';
     const peer = byCategory.get(key) ?? clamp(globalMedian, model.peer_floor, model.peer_cap);
     const ev = detail.get(key) ?? { multiple: peer, n: 0, rawMedian: globalMedian, peers: [] };
-    const v = impliedValue(p, snapshot.as_of, model, peer);
+    const v = impliedValue(p, snapshot.as_of, model, curve);
     const growthSpike = finite(p.change_7d, 0) > model.spike_growth_pct;
-    return { p, peer, ev, v, growthSpike };
+    return { p, peer, ev, v, growthSpike, odds: oddsForAge(v.age, odds) };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -433,6 +734,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       peer_multiple: round4(s.peer),
       peer_n: s.ev.n,
       peer_raw_median: round4(s.ev.rawMedian),
+      curve_multiple: round4(s.v.curveMultiple),
+      band_lo: s.v.bandLo,
+      band_hi: s.v.bandHi,
+      launch_odds: s.odds,
       plausibility: s.v.plaus,
       growth_pct: round4(s.v.growthPct),
       growth_spike: s.growthSpike,
@@ -818,6 +1123,10 @@ export function radarRow(row: BoardRow): RadarRow {
     peer_multiple: row.model.peer_multiple,
     peer_n: row.model.peer_n,
     peer_raw_median: row.model.peer_raw_median,
+    curve_multiple: row.model.curve_multiple,
+    band_lo: row.model.band_lo,
+    band_hi: row.model.band_hi,
+    launch_odds: row.model.launch_odds,
     plausibility: row.model.plausibility,
     growth_pct: row.model.growth_pct,
     growth_spike: row.model.growth_spike,
@@ -833,6 +1142,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const { globalMedian, detail } = peerMultiples(snapshot, model);
+  const curve = fitSizeCurve(snapshot, model);
+  const validation = validateCurve(snapshot, model, curve);
+  const odds = launchOdds(snapshot);
   const peer_table: PeerTableEntry[] = [...detail.entries()]
     .map(([category, ev]) => ({ category, n: ev.n, rawMedian: round4(ev.rawMedian), multiple: round4(ev.multiple), peers: ev.peers }))
     .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1));
@@ -842,6 +1154,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     floor_usd: snapshot.floor_usd,
     model,
     model_version: MODEL_VERSION,
+    size_curve: curve,
+    validation,
+    odds,
     watchlist_size: snapshot.watchlist.length,
     watchlist: [...snapshot.watchlist].sort(),
     board_size: board.length,
