@@ -25,6 +25,7 @@
     <p class="note">A protocol is listed as <strong>records no token</strong> when its DefiLlama record carries no market cap, no CoinGecko id and no symbol. That is the record's word, never a promise that no token exists. Implied value is this entry's own claim, not a prediction of whether or when a token launches.</p>
     <p class="note" id="worked"></p>
     <p class="note" id="validation"></p>
+    <p class="note" id="odds-note"></p>
   </section>
 
   <section class="panel controls" aria-label="Filters">
@@ -37,6 +38,7 @@
       <option value="tvl">TVL, high to low</option>
       <option value="growth">7-day growth, high to low</option>
       <option value="age">Longest with no token</option>
+      <option value="odds">Launch odds, high to low</option>
       <option value="name">Name A–Z</option>
     </select></label>
     <span class="count" id="count"></span>
@@ -47,7 +49,7 @@
       <table id="board">
         <thead><tr>
           <th>#</th><th>Protocol</th><th>Category</th><th>Chains</th>
-          <th class="num">TVL</th><th class="num">7d</th><th class="num">Implied</th><th class="num">Curve ×</th><th class="num">Peer ×</th><th class="num">Age</th><th class="num">Band</th>
+          <th class="num">TVL</th><th class="num">7d</th><th class="num">Implied</th><th class="num">Curve ×</th><th class="num">Peer ×</th><th class="num">Age</th><th class="num">Band</th><th class="num">Odds</th>
         </tr></thead>
         <tbody id="rows"></tbody>
       </table>

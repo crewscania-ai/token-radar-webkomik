@@ -116,6 +116,7 @@
       tvl: function (a, b) { return b.tvl_usd - a.tvl_usd; },
       growth: function (a, b) { return (b.change_7d || 0) - (a.change_7d || 0); },
       age: function (a, b) { return (b.age_days || 0) - (a.age_days || 0); },
+      odds: function (a, b) { return (b.launch_odds || 0) - (a.launch_odds || 0); },
       name: function (a, b) { return a.name < b.name ? -1 : 1; },
     }[sort];
     list.sort(by);
@@ -143,7 +144,8 @@
         '<td class="num">' + ratioFmt(r.curve_multiple) + '×</td>' +
         '<td class="num">' + r.peer_multiple.toFixed(2) + '×</td>' +
         '<td class="num">' + ageCell(r) + '</td>' +
-        '<td class="num">' + bandCell(r) + '</td></tr>';
+        '<td class="num">' + bandCell(r) + '</td>' +
+        '<td class="num">' + oddsCell(r) + '</td></tr>';
     });
     $('rows').innerHTML = html;
   }
@@ -204,6 +206,22 @@
     return moneyShort(r.band_lo) + '–' + moneyShort(r.band_hi);
   }
 
+  // The launch odds of one row: its age bucket's base rate, as a percent.
+  function oddsCell(r) {
+    if (r.launch_odds === null || r.launch_odds === undefined) return '—';
+    return Math.round(r.launch_odds * 100) + '%';
+  }
+
+  // The bucket a row's odds came from, looked up in DATA — the boundaries
+  // live in the data file, never hardcoded here.
+  function oddsBucket(r) {
+    if (r.age_days === null || r.age_days === undefined) return DATA.odds.unknown;
+    var found = (DATA.odds.buckets || []).filter(function (b) {
+      return r.age_days >= b.min_days && (b.max_days === null || r.age_days < b.max_days);
+    })[0];
+    return found || null;
+  }
+
   function renderDetail(slug) {
     var r = bySlug[slug];
     var box = $('detail');
@@ -237,6 +255,10 @@
       '<dt>7-day change</dt><dd>' + pct(r.change_7d) + '</dd>' +
       '<dt>Curve multiple</dt><dd>' + r.curve_multiple.toFixed(3) + '×</dd>' +
       '<dt>Value band</dt><dd>' + money(r.band_lo) + '–' + money(r.band_hi) + '</dd>' +
+      '<dt>Launch odds</dt><dd>' + oddsCell(r) + (function () {
+        var b = oddsBucket(r);
+        return b ? ' — ' + b.with_token + ' of ' + b.n + ' protocols ' + b.label + ' have a token' : '';
+      })() + '</dd>' +
       '<dt>Peer multiple</dt><dd>' + r.peer_multiple.toFixed(3) + '×</dd>' +
       '<dt>Plausibility</dt><dd>' + r.plausibility.toFixed(2) + '×</dd>' +
       '<dt>Growth</dt><dd>' + r.growth_multiplier.toFixed(3) + '× (' + (r.growth_pct > 0 ? '+' : '') + r.growth_pct.toFixed(1) + '%)</dd>' +
@@ -340,6 +362,26 @@
       'That is what the data says; the band on every row says it too.';
   }
 
+  // Where the odds come from: for each age bucket, the share of this
+  // snapshot's protocols in that bucket that already have a token — counted
+  // from the snapshot, never assumed, and never multiplied into the value.
+  function renderOddsNote() {
+    var o = DATA.odds;
+    if (!o) { $('odds-note').textContent = ''; return; }
+    var bits = (o.buckets || []).map(function (b) {
+      return b.label + ' ' + (b.odds === null ? '—' : Math.round(b.odds * 100) + '%') +
+        ' (' + b.with_token + '/' + b.n + ')';
+    }).join(' · ');
+    var unk = o.unknown;
+    $('odds-note').textContent =
+      'Where the odds come from: for each age bucket, the share of this snapshot’s protocols in that bucket ' +
+      'that already have a token — counted, never assumed. ' + bits + ' · age unknown ' +
+      (unk.odds === null ? '—' : Math.round(unk.odds * 100) + '%') + ' (' + unk.with_token + '/' + unk.n + '). ' +
+      'The odds rise with age, so a protocol years old and still with no token is the exception — ' +
+      'that is why the tenure factor rewards age. The odds are a base rate for the bucket, ' +
+      'not a prediction about one protocol, and they never change the implied value.';
+  }
+
   $('rows').addEventListener('click', function (ev) {
     var tr = ev.target.closest('tr');
     if (tr) { renderDetail(tr.getAttribute('data-slug')); renderBoard(); }
@@ -356,4 +398,5 @@
   renderPeerNote();
   renderWorked();
   renderValidation();
+  renderOddsNote();
 })();
