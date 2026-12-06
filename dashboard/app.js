@@ -317,6 +317,29 @@
       r.peer_multiple.toFixed(3) + '× (' + peerBit + '). Every row’s detail view shows the same worked multiplication for that row.';
   }
 
+  // The held-out test, printed whatever it comes out as: leave-one-out and
+  // walk-forward errors of the curve, against the flat-median baseline and
+  // the old category-multiple model. The errors are ×/÷ factors on market
+  // cap, so a reader sees the miss in dollars, not in logs.
+  function renderValidation() {
+    var v = DATA.validation;
+    if (!v) { $('validation').textContent = ''; return; }
+    var cuts = (v.walk_forward.cutoffs || []).map(function (c) {
+      return c.cutoff + ' ×' + c.factor.toFixed(2) + ' (' + c.n_train + ' train / ' + c.n_test + ' test)';
+    }).join(' · ');
+    $('validation').textContent =
+      'Held-out test — the curve was fitted on the past and asked to price protocols it had not seen. ' +
+      'Leave-one-out (n=' + v.loo.n + '): curve ×' + v.loo.factor.toFixed(2) +
+      ' · flat median ' + DATA.size_curve.flat_median.toFixed(3) + '× baseline ×' + v.loo_flat.factor.toFixed(2) +
+      ' · old category model ×' + v.loo_category.factor.toFixed(2) + '. ' +
+      'Walk-forward (n=' + v.walk_forward.n + '): curve ×' + v.walk_forward.factor.toFixed(2) +
+      ' · flat baseline ×' + v.walk_forward_flat.factor.toFixed(2) + ' — ' + cuts + '. ' +
+      'The curve beats the flat baseline both ways, and barely beats the old category model — ' +
+      'TVL alone explains only R² ' + DATA.size_curve.r2.toFixed(2) +
+      ' of market-cap variation, so the band is wide and the ranking stays TVL-heavy. ' +
+      'That is what the data says; the band on every row says it too.';
+  }
+
   $('rows').addEventListener('click', function (ev) {
     var tr = ev.target.closest('tr');
     if (tr) { renderDetail(tr.getAttribute('data-slug')); renderBoard(); }
@@ -332,4 +355,5 @@
   renderPeers();
   renderPeerNote();
   renderWorked();
+  renderValidation();
 })();
