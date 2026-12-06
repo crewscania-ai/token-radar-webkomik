@@ -58,6 +58,12 @@ h2 { margin: 0 0 8px; font-size: 17px; color: var(--accent); letter-spacing: .4p
 p { margin: 0 0 10px; }
 .note { color: var(--muted); font-size: 13.5px; }
 .note.warn { color: var(--warn); }
+/* The methodology on the cover is three bullets; the derivation lives one
+   click away so the board sits nearer the fold. */
+.method-short { margin: 0 0 8px; padding-left: 20px; }
+.method-short li { margin-bottom: 5px; }
+#method-more summary { cursor: pointer; color: var(--accent); font-size: 13.5px; margin-bottom: 6px; }
+#method-more { margin-bottom: 10px; }
 p.ledger { margin: 2px 0 4px; }
 p.check { margin: 0 0 12px; color: var(--accent); }
 .peers td.names { white-space: normal; }

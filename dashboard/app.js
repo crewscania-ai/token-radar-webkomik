@@ -45,29 +45,36 @@
     '<div><dt>Farm verdicts</dt><dd>' + DATA.econ_summary.farm + ' FARM · ' + DATA.econ_summary.thin + ' THIN · ' + DATA.econ_summary.skip + ' SKIP</dd></div>';
   $('asof').textContent = DATA.as_of;
   $('src').textContent = DATA.source;
+  // The methodology in three bullets on the cover; the derivation moves
+  // into a <details> so the board sits nearer the fold. Nothing is removed
+  // — the long text is the same derivation, one click away.
   $('method').innerHTML =
-    'Implied value = 10^(' + DATA.size_curve.a.toFixed(3) + ' + ' + DATA.size_curve.b.toFixed(3) +
-    ' × log10 TVL) × plausibility × growth × tenure × chains. ' +
-    'The size curve is fitted to this snapshot: log10(market cap) = ' + DATA.size_curve.a.toFixed(3) + ' + ' +
-    DATA.size_curve.b.toFixed(3) + ' × log10(TVL), fitted on ' + DATA.size_curve.n +
-    ' live-token protocols (exchanges excluded — a centralised exchange’s multiple is not a DeFi multiple), ' +
-    'R² ' + DATA.size_curve.r2.toFixed(2) + ', residual σ ' + DATA.size_curve.sigma.toFixed(3) +
-    ' (one band = ×/÷ ' + DATA.size_curve.band_factor.toFixed(2) + '). ' +
-    'A slope near 0.5 means a 10× bigger TVL is worth only about 3× as much — the ranking is no longer ' +
-    'a TVL table with a multiple pasted on it. ' +
-    'The peer multiple beside each row is the old model’s evidence, kept as a check: the median market-cap/TVL ' +
-    'of live-token protocols in the same category (shrunk toward the global median ' +
-    DATA.peer_global_median.toFixed(3) + ' with k=' + DATA.model.shrinkage_k + ', clamped to [' +
-    DATA.model.peer_floor + ', ' + DATA.model.peer_cap + ']), computed from this snapshot — no name is ever special-cased. ' +
-    'The median is the true median (for an even count, the average of the two middle values), and a ' +
-    'live protocol whose ratio is above ' + DATA.model.peer_max_ratio +
+    '<li>Implied value = 10^(' + DATA.size_curve.a.toFixed(3) + ' + ' + DATA.size_curve.b.toFixed(3) +
+    ' × log10 TVL) × plausibility × growth × tenure × chains. The size curve is fitted to this snapshot: ' +
+    'log10(market cap) = ' + DATA.size_curve.a.toFixed(3) + ' + ' + DATA.size_curve.b.toFixed(3) +
+    ' × log10(TVL), fitted on ' + DATA.size_curve.n + ' live-token protocols (exchanges excluded), R² ' +
+    DATA.size_curve.r2.toFixed(2) + ', residual σ ' + DATA.size_curve.sigma.toFixed(3) +
+    ' (one band = ×/÷ ' + DATA.size_curve.band_factor.toFixed(2) + ').</li>' +
+    '<li>Every constant comes from this snapshot — no name is ever special-cased. The peer multiple beside ' +
+    'each row is the old model’s evidence, kept as a check: the median market-cap/TVL of live-token ' +
+    'protocols in the same category.</li>' +
+    '<li>Limit: TVL alone explains only R² ' + DATA.size_curve.r2.toFixed(2) +
+    ' of market-cap variation, so the band is wide and the ranking stays TVL-heavy. A slope near 0.5 means ' +
+    'a 10× bigger TVL is worth only about 3× as much — the ranking is no longer a TVL table with a multiple ' +
+    'pasted on it.</li>';
+  $('method-long').textContent =
+    'The peer multiple is the median market-cap/TVL of live-token protocols in the same category, shrunk ' +
+    'toward the global median ' + DATA.peer_global_median.toFixed(3) + ' with k=' + DATA.model.shrinkage_k +
+    ', clamped to [' + DATA.model.peer_floor + ', ' + DATA.model.peer_cap + '], computed from this snapshot. ' +
+    'The median is the true median (for an even count, the average of the two middle values), and a live ' +
+    'protocol whose ratio is above ' + DATA.model.peer_max_ratio +
     '× is not a peer at all: above 10× the ratio is a micro-float artefact, not a market multiple. ' +
-    'The snapshot carries market cap, not fully diluted value, so the multiple is market-cap/TVL; ' +
-    'nothing here invents a supply the snapshot does not carry. ' +
+    'The snapshot carries market cap, not fully diluted value, so the multiple is market-cap/TVL; nothing ' +
+    'here invents a supply the snapshot does not carry. ' +
     'Bridge and liquid-staking families score a plausibility of ' + DATA.model.bridge_plausibility +
     ' because their token, if any, is a wrapper or a receipt. ' +
-    'Wrapped, staked and bridged products of tokens that already trade are not ranked at all — ' +
-    'the same rule that built the watchlist. ' +
+    'Wrapped, staked and bridged products of tokens that already trade are not ranked at all — the same ' +
+    'rule that built the watchlist. ' +
     'Growth = 1 + clamp(7-day TVL change, ' + DATA.model.growth_floor + '%…+' + DATA.model.growth_cap +
     '%) / 100 × ' + DATA.model.growth_weight + '; tenure = ' + DATA.model.tenure_floor + ' + ' +
     DATA.model.tenure_range + ' × min(age, ' + DATA.model.tenure_days + ' days) / ' + DATA.model.tenure_days +
