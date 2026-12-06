@@ -474,6 +474,27 @@
     $(id).addEventListener('change', renderBoard);
   });
 
+  // The export: the board as CSV or JSON through a data: URI — the file is
+  // built here in the page from the same data the board renders, so what is
+  // downloaded is what is on screen (current filter + sort included).
+  function csvCell(v) {
+    var s = String(v === null || v === undefined ? '' : v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function exportCsv() {
+    var head = ['rank', 'name', 'category', 'tvl_usd', 'implied_value_usd', 'band_lo_usd', 'band_hi_usd', 'odds', 'farm_verdict', 'farm_net_usd'];
+    var lines = [head.join(',')];
+    filtered().forEach(function (r) {
+      lines.push(head.map(function (k) { return csvCell(r[k]); }).join(','));
+    });
+    $('export-csv').href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(lines.join('\n'));
+  }
+  function exportJson() {
+    $('export-json').href = 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(filtered(), null, 2));
+  }
+  $('export-csv').addEventListener('click', exportCsv);
+  $('export-json').addEventListener('click', exportJson);
+
   renderBoard();
   renderDetail(rows[0].slug);
   renderLive();
