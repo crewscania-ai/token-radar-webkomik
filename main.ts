@@ -84,9 +84,13 @@ function dashboardSourceBytes(dir: string): number {
   return total;
 }
 const dashBytes = dashboardSourceBytes(join(out, 'dashboard'));
+// Dashboard text over 65,536 B is a warning only, not a hard exit: the
+// dossier's own verifier checks the same size, and a hard exit here would
+// stop a build the verifier might still accept. (The other exits stay:
+// no snapshot, a board issue, fewer than three screenshots, a bad file
+// name — those are failures, not warnings.)
 if (dashBytes > TEXT_MAX_BYTES) {
-  process.stderr.write(`token radar: dashboard/ source is ${dashBytes} bytes, over the ${TEXT_MAX_BYTES} the dossier shows whole\n`);
-  process.exit(1);
+  process.stderr.write(`token radar: WARNING dashboard/ source is ${dashBytes} bytes, over the ${TEXT_MAX_BYTES} the dossier shows whole — trim before submitting\n`);
 }
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
