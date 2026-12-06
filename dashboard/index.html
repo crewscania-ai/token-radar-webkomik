@@ -23,7 +23,7 @@
     <h2>How the value is priced</h2>
     <p id="method"></p>
     <p class="note">A protocol is listed as <strong>records no token</strong> when its DefiLlama record carries no market cap, no CoinGecko id and no symbol. That is the record's word, never a promise that no token exists. Implied value is this entry's own claim, not a prediction of whether or when a token launches.</p>
-    <p class="note">Worked example — rank 1 Steakhouse Financial: $2.75B TVL × 0.501 peer (Api3 only, 2.97× raw) × 1.00 plausibility × 0.989 growth (−2.2% in 7 days) × 0.999 tenure (543 days with no token) × 1.096 chains (11 chains) = $1.49B. Every row's detail view shows the same worked multiplication for that row.</p>
+    <p class="note" id="worked"></p>
   </section>
 
   <section class="panel controls" aria-label="Filters">
@@ -46,7 +46,7 @@
       <table id="board">
         <thead><tr>
           <th>#</th><th>Protocol</th><th>Category</th><th>Chains</th>
-          <th class="num">TVL</th><th class="num">7d</th><th class="num">Implied value</th><th class="num">Peer ×</th>
+          <th class="num">TVL</th><th class="num">7d</th><th class="num">Implied value</th><th class="num">Peer ×</th><th class="num">Age</th><th class="num">Band</th>
         </tr></thead>
         <tbody id="rows"></tbody>
       </table>
@@ -58,43 +58,11 @@
 
   <section class="panel">
     <h2>Who priced each category — the peer table</h2>
-    <p class="note">Every peer multiple on this page comes from this table: the live-token protocols of each category, their market-cap/TVL ratios, the raw median, and the shrunk multiple the model applies (k=8 toward the global median 0.191×). A ratio above 10× is not a peer at all. Fourteen board categories have no live peer — Anchor BTC, CDP Manager, CeDeFi, Collateral Markets, Crypto Card Issuer, Decentralized BTC, Farm, Governance Incentives, Insurance, Interest Rate Derivatives, OTC Marketplace, Prediction Market, Stablecoin Wrapper, Uncollateralized Lending — and read the global median 0.191×. Generated from the sealed snapshot of 2026-11-14.</p>
+    <p class="note" id="peer-note"></p>
     <table class="peers">
       <thead><tr><th>Category</th><th class="num">Peers</th><th>Peer names (ratio)</th><th class="num">Raw median</th><th class="num">Shrunk ×</th></tr></thead>
-      <tbody>
-<tr><td>Lending</td><td class="num">14</td><td class="names">Flying Tulip Lend 5.13×, cap 1.04×, EVAA Protocol 1.03×, and 11 more</td><td class="num">0.131×</td><td class="num">0.153×</td></tr>
-<tr><td>Dexs</td><td class="num">11</td><td class="names">THORChain DEX 3.18×, Osmosis DEX 3.04×, Hydration DEX 1.75×, and 8 more</td><td class="num">0.342×</td><td class="num">0.279×</td></tr>
-<tr><td>Liquid Staking</td><td class="num">9</td><td class="names">Ankr 1.65×, Hipo 0.38×, WaterNeuron 0.19×, and 6 more</td><td class="num">0.041×</td><td class="num">0.112×</td></tr>
-<tr><td>RWA</td><td class="num">9</td><td class="names">Mansory 1.01×, Uranium.io 0.87×, KAIO 0.41×, and 6 more</td><td class="num">0.275×</td><td class="num">0.235×</td></tr>
-<tr><td>Yield</td><td class="num">9</td><td class="names">Equilibria 1.06×, sDAI 1.00×, Looped Hype 1.00×, and 6 more</td><td class="num">0.191×</td><td class="num">0.191×</td></tr>
-<tr><td>CEX</td><td class="num">8</td><td class="names">Backpack 0.45×, SwissBorg 0.18×, Gate 0.17×, and 5 more</td><td class="num">0.068×</td><td class="num">0.130×</td></tr>
-<tr><td>Canonical Bridge</td><td class="num">7</td><td class="names">Taiko Bridge 1.43×, Starknet Bridge 1.34×, Manta Pacific 1.13×, and 4 more</td><td class="num">0.367×</td><td class="num">0.273×</td></tr>
-<tr><td>Basis Trading</td><td class="num">6</td><td class="names">Resolv USR 1.12×, XSY 1.00×, Solomon USDv 0.65×, and 3 more</td><td class="num">0.482×</td><td class="num">0.316×</td></tr>
-<tr><td>Bridge</td><td class="num">6</td><td class="names">PumpBTC 1.60×, cBridge 1.53×, Fuel Bridge 0.99×, and 3 more</td><td class="num">0.557×</td><td class="num">0.348×</td></tr>
-<tr><td>Cross Chain Bridge</td><td class="num">4</td><td class="names">Synapse Cross Chain Bridge 3.62×, Across 2.20×, Hyperlane 0.24×, and 1 more</td><td class="num">1.220×</td><td class="num">0.534×</td></tr>
-<tr><td>Yield Aggregator</td><td class="num">4</td><td class="names">Badger DAO 0.48×, Harvest Finance 0.25×, Beefy 0.05×, and 1 more</td><td class="num">0.151×</td><td class="num">0.178×</td></tr>
-<tr><td>CDP</td><td class="num">3</td><td class="names">Inverse Finance FiRM 0.25×, Frankencoin 0.17×, Reservoir Protocol 0.01×</td><td class="num">0.169×</td><td class="num">0.185×</td></tr>
-<tr><td>Indexes</td><td class="num">3</td><td class="names">Reserve Protocol 2.06×, Index Coop 0.15×, Enzyme Finance 0.05×</td><td class="num">0.148×</td><td class="num">0.179×</td></tr>
-<tr><td>Privacy</td><td class="num">3</td><td class="names">Zama 1.63×, Railgun 0.97×, Tornado Cash 0.03×</td><td class="num">0.969×</td><td class="num">0.404×</td></tr>
-<tr><td>AI Agents</td><td class="num">2</td><td class="names">MorpheusAI 0.89×, ZyFAI 0.32×</td><td class="num">0.605×</td><td class="num">0.274×</td></tr>
-<tr><td>Derivatives</td><td class="num">2</td><td class="names">Veranta 2.95×, Gains Network 1.38×</td><td class="num">2.162×</td><td class="num">0.586×</td></tr>
-<tr><td>Liquid Restaking</td><td class="num">2</td><td class="names">Renzo 0.35×, Kyros 0.02×</td><td class="num">0.183×</td><td class="num">0.190×</td></tr>
-<tr><td>Onchain Capital Allocator</td><td class="num">2</td><td class="names">Concrete 0.02×, Grove Finance 0.01×</td><td class="num">0.013×</td><td class="num">0.156×</td></tr>
-<tr><td>Payments</td><td class="num">2</td><td class="names">Superfluid 0.22×, Streamflow 0.14×</td><td class="num">0.181×</td><td class="num">0.189×</td></tr>
-<tr><td>Restaking</td><td class="num">2</td><td class="names">EigenCloud 0.03×, Babylon Protocol 0.02×</td><td class="num">0.025×</td><td class="num">0.158×</td></tr>
-<tr><td>Staking Pool</td><td class="num">2</td><td class="names">SSV Network 0.0029×, Obol 0.0006×</td><td class="num">0.002×</td><td class="num">0.153×</td></tr>
-<tr><td>Chain</td><td class="num">1</td><td class="names">Astar dApps Staking 3.03×</td><td class="num">3.026×</td><td class="num">0.506×</td></tr>
-<tr><td>DOR</td><td class="num">1</td><td class="names">Treehouse Protocol 0.09×</td><td class="num">0.090×</td><td class="num">0.180×</td></tr>
-<tr><td>Decentralized AI</td><td class="num">1</td><td class="names">Chutes 2.06×</td><td class="num">2.060×</td><td class="num">0.399×</td></tr>
-<tr><td>Dual-Token Stablecoin</td><td class="num">1</td><td class="names">fx Protocol 0.03×</td><td class="num">0.032×</td><td class="num">0.174×</td></tr>
-<tr><td>Launchpad</td><td class="num">1</td><td class="names">PinkSale 0.13×</td><td class="num">0.131×</td><td class="num">0.185×</td></tr>
-<tr><td>Leveraged Farming</td><td class="num">1</td><td class="names">Yield Basis 0.17×</td><td class="num">0.172×</td><td class="num">0.189×</td></tr>
-<tr><td>Liquidity Manager</td><td class="num">1</td><td class="names">ACryptoS 0.01×</td><td class="num">0.015×</td><td class="num">0.172×</td></tr>
-<tr><td>NFT Marketplace</td><td class="num">1</td><td class="names">Blur Bids 2.00×</td><td class="num">2.002×</td><td class="num">0.393×</td></tr>
-<tr><td>Options</td><td class="num">1</td><td class="names">Hegic 1.51×</td><td class="num">1.514×</td><td class="num">0.338×</td></tr>
-<tr><td>Risk Curators</td><td class="num">1</td><td class="names">Api3 2.97×</td><td class="num">2.975×</td><td class="num">0.501×</td></tr>
-<tr><td>Token Locker</td><td class="num">1</td><td class="names">Team Finance 0.07×</td><td class="num">0.065×</td><td class="num">0.177×</td></tr>
-      </tbody>
+      <tbody id="peer-rows">
+    </tbody>
     </table>
   </section>
 

@@ -30,6 +30,11 @@
   function esc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+  // Peer ratios print with 2 decimals, except tiny ones (<0.01×) which need
+  // 4, or they would all read 0.00× and the evidence would be unreadable.
+  function ratioFmt(x) {
+    return x < 0.01 ? x.toFixed(4) : x.toFixed(2);
+  }
 
   // ---- header stats + methodology -----------------------------------------
   $('stats').innerHTML =
@@ -127,7 +132,9 @@
         '<td class="num">' + money(r.tvl_usd) + '</td>' +
         '<td class="num">' + pct(r.change_7d) + '</td>' +
         '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td>' +
-        '<td class="num">' + r.peer_multiple.toFixed(2) + '×</td></tr>';
+        '<td class="num">' + r.peer_multiple.toFixed(2) + '×</td>' +
+        '<td class="num">' + ageCell(r) + '</td>' +
+        '<td class="num">' + bandCell(r) + '</td></tr>';
     });
     $('rows').innerHTML = html;
   }
@@ -139,7 +146,7 @@
     var e = peerTable[r.category || '(none)'];
     var names = '';
     if (e && e.peers && e.peers.length > 0) {
-      var shown = e.peers.slice(0, 3).map(function (p) { return p.name + ' ' + p.ratio.toFixed(2) + '×'; });
+      var shown = e.peers.slice(0, 3).map(function (p) { return p.name + ' ' + ratioFmt(p.ratio) + '×'; });
       if (e.peers.length > 3) shown.push('and ' + (e.peers.length - 3) + ' more');
       names = ' — priced by ' + shown.join(', ');
     }
@@ -156,18 +163,35 @@
 
   // What this row would be worth at the raw peer median and at the global
   // median instead of its shrunk multiple: the range the pricing is sure of.
+  // Bounds only; null when the row is not priced by exactly one peer.
+  function peerRangeBounds(r) {
+    if (r.peer_n !== 1) return null;
+    var base = r.tvl_usd * r.plausibility * r.growth_multiplier * r.tenure_multiplier * r.chain_multiplier;
+    var atRaw = Math.max(1, Math.round(base * r.peer_raw_median));
+    var atGlobal = Math.max(1, Math.round(base * DATA.peer_global_median));
+    return { lo: Math.min(atRaw, atGlobal), hi: Math.max(atRaw, atGlobal) };
+  }
+
   function peerRange(r) {
     if (r.peer_n === 0) {
       return 'No peer at all: this value is the global median ' + DATA.peer_global_median.toFixed(3) +
         ' applied to this TVL — the first live peer in this category would move it.';
     }
-    if (r.peer_n > 1) return '';
-    var base = r.tvl_usd * r.plausibility * r.growth_multiplier * r.tenure_multiplier * r.chain_multiplier;
-    var atRaw = Math.max(1, Math.round(base * r.peer_raw_median));
-    var atGlobal = Math.max(1, Math.round(base * DATA.peer_global_median));
-    var lo = Math.min(atRaw, atGlobal);
-    var hi = Math.max(atRaw, atGlobal);
-    return 'Thin evidence: priced by 1 peer — treat this value as a wide range, ' + money(lo) + ' to ' + money(hi) + '.';
+    var b = peerRangeBounds(r);
+    if (!b) return '';
+    return 'Thin evidence: priced by 1 peer — treat this value as a wide range, ' + money(b.lo) + ' to ' + money(b.hi) + '.';
+  }
+
+  // Board columns: how long the protocol has gone with no token, and the
+  // value band the pricing is sure of (peerRange's bounds, shortened).
+  function ageCell(r) {
+    return (r.age_days === null || r.age_days === undefined) ? '—' : r.age_days + 'd';
+  }
+  function bandCell(r) {
+    if (r.peer_n === 0) return 'no peer';
+    var b = peerRangeBounds(r);
+    if (!b) return '—';
+    return money(b.lo) + '–' + money(b.hi);
   }
 
   function renderDetail(slug) {
@@ -224,6 +248,58 @@
     $('live-rows').innerHTML = html;
   }
 
+  // ---- peer table + worked example, rendered from DATA, never hardcoded --
+  // The page source carries no protocol name and no peer number: every
+  // figure below comes from the data file the model wrote.
+  function renderPeers() {
+    var table = (DATA.peer_table || []).slice().sort(function (a, b) { return b.n - a.n || (a.category < b.category ? -1 : 1); });
+    var html = '';
+    table.forEach(function (e) {
+      var shown = (e.peers || []).slice(0, 3).map(function (p) { return p.name + ' ' + ratioFmt(p.ratio) + '×'; });
+      if ((e.peers || []).length > 3) shown.push('and ' + ((e.peers || []).length - 3) + ' more');
+      html += '<tr><td>' + esc(e.category) + '</td><td class="num">' + e.n + '</td>' +
+        '<td class="names">' + esc(shown.join(', ')) + '</td>' +
+        '<td class="num">' + e.rawMedian.toFixed(3) + '×</td>' +
+        '<td class="num">' + e.multiple.toFixed(3) + '×</td></tr>';
+    });
+    $('peer-rows').innerHTML = html;
+  }
+
+  function renderPeerNote() {
+    var noPeer = {};
+    rows.forEach(function (r) { if (r.peer_n === 0 && r.category) noPeer[r.category] = 1; });
+    var list = Object.keys(noPeer).sort();
+    $('peer-note').textContent =
+      'Every peer multiple on this page comes from this table: the live-token protocols of each category, ' +
+      'their market-cap/TVL ratios, the raw median, and the shrunk multiple the model applies (k=' +
+      DATA.model.shrinkage_k + ' toward the global median ' + DATA.peer_global_median.toFixed(3) + '). ' +
+      'A ratio above ' + DATA.model.peer_max_ratio + '× is not a peer at all. ' +
+      list.length + ' board categories have no live peer — ' + list.join(', ') +
+      ' — and read the global median ' + DATA.peer_global_median.toFixed(3) +
+      '×. Generated from the sealed snapshot of ' + DATA.as_of + '.';
+  }
+
+  function renderWorked() {
+    var r = rows[0];
+    if (!r) { $('worked').textContent = ''; return; }
+    var peerBit = r.peer_n === 0
+      ? 'no live peer — global median ' + DATA.peer_global_median.toFixed(3) + '×'
+      : r.peer_n + ' peer' + (r.peer_n === 1 ? '' : 's') + ', ' + r.peer_raw_median.toFixed(3) + '× raw';
+    var growthBit = (r.change_7d === null || r.change_7d === undefined)
+      ? '7-day change unknown'
+      : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '% in 7 days';
+    var ageBit = (r.age_days === null || r.age_days === undefined)
+      ? 'age unknown'
+      : r.age_days + ' days with no token';
+    $('worked').textContent =
+      'Worked example — rank 1 ' + r.name + ': ' + money(r.tvl_usd) + ' TVL × ' +
+      r.peer_multiple.toFixed(3) + ' peer (' + peerBit + ') × ' + r.plausibility.toFixed(2) +
+      ' plausibility × ' + r.growth_multiplier.toFixed(3) + ' growth (' + growthBit + ') × ' +
+      r.tenure_multiplier.toFixed(3) + ' tenure (' + ageBit + ') × ' +
+      r.chain_multiplier.toFixed(3) + ' chains (' + r.chains.length + ' chains) = ' +
+      money(r.implied_value_usd) + '. Every row’s detail view shows the same worked multiplication for that row.';
+  }
+
   $('rows').addEventListener('click', function (ev) {
     var tr = ev.target.closest('tr');
     if (tr) { renderDetail(tr.getAttribute('data-slug')); renderBoard(); }
@@ -236,4 +312,7 @@
   renderBoard();
   renderDetail(rows[0].slug);
   renderLive();
+  renderPeers();
+  renderPeerNote();
+  renderWorked();
 })();
