@@ -127,6 +127,8 @@
       growth: function (a, b) { return (b.change_7d || 0) - (a.change_7d || 0); },
       age: function (a, b) { return (b.age_days || 0) - (a.age_days || 0); },
       odds: function (a, b) { return (b.launch_odds || 0) - (a.launch_odds || 0); },
+      net: function (a, b) { return (b.farm_net_usd || 0) - (a.farm_net_usd || 0); },
+      band: function (a, b) { return (a.band_hi / a.band_lo) - (b.band_hi / b.band_lo); },
       name: function (a, b) { return a.name < b.name ? -1 : 1; },
     }[sort];
     list.sort(by);
