@@ -46,6 +46,11 @@
 //                    pool and dust in a $2.7B one — a fixed percentage of
 //                    implied value would call every row FARM, because every
 //                    implied value on this board is over $1.8M.
+//   ledger         = every protocol of the snapshot in exactly one lane —
+//                    ranked, already trading, or the reason a pre-token
+//                    protocol is off the board — summing to the snapshot's
+//                    protocol count. The build refuses a ledger that does
+//                    not balance.
 //   NOTE ON FDV: the sealed snapshot carries market cap, not fully diluted
 //   value, so the multiple is market-cap/TVL. FDV would need a supply the
 //   snapshot does not carry; nothing here invents one.
@@ -373,6 +378,7 @@ export interface RadarData {
   odds: LaunchOdds;
   econ: FarmEconConstants;
   econ_summary: EconSummary;
+  ledger: Ledger;
   watchlist_size: number;
   watchlist: string[];
   board_size: number;
@@ -738,6 +744,64 @@ export function launchOdds(snapshot: Snapshot): LaunchOdds {
       odds: unknown.length > 0 ? round4(unknownWith / unknown.length) : null,
     },
   };
+}
+
+/** One lane of the snapshot's ledger: where a share of the 758 protocols went. */
+export interface LedgerLane {
+  lane: string;
+  label: string;
+  n: number;
+}
+
+/** The ledger of the whole snapshot: every protocol in exactly one lane, summing to the total. */
+export interface Ledger {
+  total: number;
+  lanes: LedgerLane[];
+}
+
+/**
+ * The ledger: each of the snapshot's protocols in exactly one lane, in this
+ * priority — ranked, already trading, then the reasons a pre-token protocol
+ * is off the board (its category, a versioned pool name, a wrapped/staked
+ * name, an exchange name). The lanes sum to the snapshot's protocol count;
+ * anything else is a bug, so the build refuses a ledger that does not
+ * balance. The dashboard prints the sum as one equation, so a reader can
+ * see where every protocol went — including the ones the board never ranks.
+ */
+export function ledger(snapshot: Snapshot): Ledger {
+  const lanes: LedgerLane[] = [
+    { lane: 'ranked', label: 'ranked', n: 0 },
+    { lane: 'traded', label: 'already trading', n: 0 },
+    { lane: 'cex', label: 'centralised exchanges with no token', n: 0 },
+    { lane: 'liquid-staking', label: 'liquid staking with no token', n: 0 },
+    { lane: 'bridge', label: 'bridges with no token', n: 0 },
+    { lane: 'restaking', label: 'restaking with no token', n: 0 },
+    { lane: 'versioned', label: 'versioned pools', n: 0 },
+    { lane: 'wrapped', label: 'wrapped or staked products', n: 0 },
+    { lane: 'exchange', label: 'exchange products with no token', n: 0 },
+    { lane: 'other', label: 'unclassified', n: 0 },
+  ];
+  const byLane = new Map(lanes.map((l) => [l.lane, l]));
+  const put = (lane: string): void => {
+    byLane.get(lane)!.n++;
+  };
+  for (const p of snapshot.protocols) {
+    if (isRankable(p)) put('ranked');
+    else if (!isPreToken(p)) put('traded');
+    else if (p.category === 'CEX') put('cex');
+    else if (p.category === 'Liquid Staking') put('liquid-staking');
+    else if (p.category === 'Bridge' || p.category === 'Canonical Bridge') put('bridge');
+    else if (p.category === 'Liquid Restaking' || p.category === 'Restaked BTC') put('restaking');
+    else if (VERSIONED.test(p.name)) put('versioned');
+    else if (WRAPPED_WORD.test(p.name)) put('wrapped');
+    else if (EXCHANGE_PREFIX.test(p.name)) put('exchange');
+    else put('other');
+  }
+  const sum = lanes.reduce((s, l) => s + l.n, 0);
+  if (sum !== snapshot.protocols.length) {
+    throw new SnapshotError(`ledger does not balance: ${sum} of ${snapshot.protocols.length} protocols accounted for`);
+  }
+  return { total: snapshot.protocols.length, lanes };
 }
 
 /** The launch odds of one age: its bucket's base rate, or the unknown bucket's. */
@@ -1313,6 +1377,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       thin: board.filter((r) => r.model.farm_verdict === 'THIN').length,
       skip: board.filter((r) => r.model.farm_verdict === 'SKIP').length,
     },
+    ledger: ledger(snapshot),
     watchlist_size: snapshot.watchlist.length,
     watchlist: [...snapshot.watchlist].sort(),
     board_size: board.length,

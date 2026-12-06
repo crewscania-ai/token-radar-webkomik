@@ -58,6 +58,7 @@ h2 { margin: 0 0 8px; font-size: 17px; color: var(--accent); letter-spacing: .4p
 p { margin: 0 0 10px; }
 .note { color: var(--muted); font-size: 13.5px; }
 .note.warn { color: var(--warn); }
+p.ledger { margin: 2px 0 12px; }
 .peers td.names { white-space: normal; }
 .peers td.names small { color: var(--muted); }
 .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }

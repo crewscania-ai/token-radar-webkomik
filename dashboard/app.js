@@ -401,6 +401,18 @@
       'not a prediction about one protocol, and they never change the implied value.';
   }
 
+  // The ledger, as one equation: every protocol of the snapshot in exactly
+  // one lane, so a reader can see where the 758 went — including the ones
+  // the board never ranks. Lanes with no protocols are left out.
+  function renderLedger() {
+    var l = DATA.ledger;
+    if (!l) { $('ledger').textContent = ''; return; }
+    var parts = (l.lanes || []).filter(function (x) { return x.n > 0; }).map(function (x) {
+      return x.n + ' ' + x.label;
+    });
+    $('ledger').textContent = 'Ledger — ' + l.total + ' protocols in the snapshot: ' + parts.join(' + ') + '.';
+  }
+
   // The farm verdict, in one place: what a $1,000 ticket nets over 30 days,
   // and the assumptions behind it — all of them printed, none hidden.
   function renderEconNote() {
@@ -438,4 +450,5 @@
   renderValidation();
   renderOddsNote();
   renderEconNote();
+  renderLedger();
 })();
