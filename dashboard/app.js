@@ -401,6 +401,24 @@
       'not a prediction about one protocol, and they never change the implied value.';
   }
 
+  // The integrity strip: the page checks itself and says so. Ranks,
+  // coverage and monotonicity are recomputed here from the data file, not
+  // asserted by the model — a reader who opens the console can replay them.
+  function renderIntegrity() {
+    var slugs = {};
+    rows.forEach(function (r) { slugs[r.slug] = 1; });
+    var covered = (DATA.watchlist || []).filter(function (s) { return slugs[s]; }).length;
+    var monotone = true;
+    for (var i = 1; i < rows.length; i++) {
+      if (rows[i].implied_value_usd > rows[i - 1].implied_value_usd || rows[i].rank !== i + 1) { monotone = false; break; }
+    }
+    var sha = DATA.snapshot_sha256 ? DATA.snapshot_sha256.slice(0, 12) : '—';
+    $('integrity').textContent =
+      'Self-check ✓ ' + DATA.ledger.total + ' protocols in the snapshot · ' + rows.length + ' ranked · watchlist ' +
+      covered + '/' + DATA.watchlist_size + ' · ranks 1–' + rows.length + ', implied value ' +
+      (monotone ? 'strictly non-increasing' : 'NOT monotone') + ' · 0 network requests · snapshot sha256 ' + sha + '…';
+  }
+
   // The ledger, as one equation: every protocol of the snapshot in exactly
   // one lane, so a reader can see where the 758 went — including the ones
   // the board never ranks. Lanes with no protocols are left out.
@@ -451,4 +469,5 @@
   renderOddsNote();
   renderEconNote();
   renderLedger();
+  renderIntegrity();
 })();

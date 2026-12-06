@@ -379,6 +379,7 @@ export interface RadarData {
   econ: FarmEconConstants;
   econ_summary: EconSummary;
   ledger: Ledger;
+  snapshot_sha256: string;
   watchlist_size: number;
   watchlist: string[];
   board_size: number;
@@ -1352,7 +1353,11 @@ export function radarRow(row: BoardRow): RadarRow {
 }
 
 /** Everything the dashboard renders, from the snapshot. */
-export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
+export function buildRadar(
+  snapshot: Snapshot,
+  model: ModelConstants = MODEL,
+  meta: { snapshot_sha256?: string } = {},
+): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const { globalMedian, detail } = peerMultiples(snapshot, model);
@@ -1378,6 +1383,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       skip: board.filter((r) => r.model.farm_verdict === 'SKIP').length,
     },
     ledger: ledger(snapshot),
+    snapshot_sha256: meta.snapshot_sha256 ?? '',
     watchlist_size: snapshot.watchlist.length,
     watchlist: [...snapshot.watchlist].sort(),
     board_size: board.length,
