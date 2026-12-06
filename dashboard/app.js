@@ -187,11 +187,19 @@
   function ageCell(r) {
     return (r.age_days === null || r.age_days === undefined) ? '—' : r.age_days + 'd';
   }
+  // Compact money for the Band column: $571M–$8.9B reads in the space the
+  // full '$570.6M–$8.87B' would not fit; the detail view keeps the exact range.
+  function moneyShort(n) {
+    if (n >= 1e9) return '$' + (n / 1e9).toFixed(1) + 'B';
+    if (n >= 1e6) return '$' + (n / 1e6).toFixed(0) + 'M';
+    if (n >= 1e3) return '$' + (n / 1e3).toFixed(0) + 'K';
+    return '$' + n;
+  }
   function bandCell(r) {
     if (r.peer_n === 0) return 'no peer';
     var b = peerRangeBounds(r);
     if (!b) return '—';
-    return money(b.lo) + '–' + money(b.hi);
+    return moneyShort(b.lo) + '–' + moneyShort(b.hi);
   }
 
   function renderDetail(slug) {

@@ -75,10 +75,13 @@ input, select {
 input:focus, select:focus { outline: 2px solid var(--accent-dim); border-color: var(--accent); }
 #q { min-width: 220px; }
 .count { margin-left: auto; color: var(--muted); font-size: 13px; padding-bottom: 8px; }
-.layout { display: grid; grid-template-columns: minmax(0, 2.3fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+.layout { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
 .board-wrap { padding: 0; overflow-x: auto; }
+/* Ten board columns must fit the wrap at 1440px: the long category names
+   wrap instead of stretching the table past the Band column. */
+#board td:nth-child(3) { white-space: normal; }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-th, td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th, td { padding: 7px 7px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { color: var(--muted); font-size: 11.5px; letter-spacing: 1px; text-transform: uppercase; position: sticky; top: 0; background: var(--panel); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tbody tr { cursor: pointer; }
