@@ -41,7 +41,8 @@
     '<div><dt>Protocols ranked</dt><dd>' + DATA.board_size + '</dd></div>' +
     '<div><dt>Watchlist covered</dt><dd>' + DATA.watchlist_size + ' / ' + DATA.watchlist_size + '</dd></div>' +
     '<div><dt>Already trading</dt><dd>' + DATA.live_size + '</dd></div>' +
-    '<div><dt>Top implied value</dt><dd>' + money(rows[0].implied_value_usd) + '</dd></div>';
+    '<div><dt>Top implied value</dt><dd>' + money(rows[0].implied_value_usd) + '</dd></div>' +
+    '<div><dt>Farm verdicts</dt><dd>' + DATA.econ_summary.farm + ' FARM · ' + DATA.econ_summary.thin + ' THIN · ' + DATA.econ_summary.skip + ' SKIP</dd></div>';
   $('asof').textContent = DATA.as_of;
   $('src').textContent = DATA.source;
   $('method').innerHTML =
@@ -102,11 +103,13 @@
     var q = $('q').value.trim().toLowerCase();
     var cat = $('cat').value;
     var chain = $('chain').value;
+    var verdict = $('verdict').value;
     var onlyWatch = $('watch').checked;
     var list = rows.filter(function (r) {
       if (onlyWatch && !watch.has(r.slug)) return false;
       if (cat && r.category !== cat) return false;
       if (chain && r.chains.indexOf(chain) < 0) return false;
+      if (verdict && r.farm_verdict !== verdict) return false;
       if (q && r.name.toLowerCase().indexOf(q) < 0 && r.slug.indexOf(q) < 0) return false;
       return true;
     });
@@ -145,7 +148,8 @@
         '<td class="num">' + r.peer_multiple.toFixed(2) + '×</td>' +
         '<td class="num">' + ageCell(r) + '</td>' +
         '<td class="num">' + bandCell(r) + '</td>' +
-        '<td class="num">' + oddsCell(r) + '</td></tr>';
+        '<td class="num">' + oddsCell(r) + '</td>' +
+        '<td class="num">' + verdictCell(r) + '</td></tr>';
     });
     $('rows').innerHTML = html;
   }
@@ -212,6 +216,18 @@
     return Math.round(r.launch_odds * 100) + '%';
   }
 
+  // Signed dollars for a net that can go below zero: −$14, +$57.
+  function moneySigned(n) {
+    if (n < 0) return '−$' + Math.abs(n).toFixed(0);
+    return '+$' + n.toFixed(0);
+  }
+
+  // The farm verdict of one row: the pill plus its net over 30 days.
+  function verdictCell(r) {
+    if (!r.farm_verdict) return '—';
+    return '<span class="verdict ' + r.farm_verdict + '">' + r.farm_verdict + '</span> ' + moneySigned(r.farm_net_usd);
+  }
+
   // The bucket a row's odds came from, looked up in DATA — the boundaries
   // live in the data file, never hardcoded here.
   function oddsBucket(r) {
@@ -260,6 +276,9 @@
         return b ? ' — ' + b.with_token + ' of ' + b.n + ' protocols ' + b.label + ' have a token' : '';
       })() + '</dd>' +
       '<dt>Peer multiple</dt><dd>' + r.peer_multiple.toFixed(3) + '×</dd>' +
+      '<dt>Farm verdict</dt><dd><span class="verdict ' + r.farm_verdict + '">' + r.farm_verdict + '</span> ' + moneySigned(r.farm_net_usd) + '</dd>' +
+      '<dt>Expected airdrop</dt><dd>' + money(r.farm_benefit_usd) + '</dd>' +
+      '<dt>Farm cost (30d)</dt><dd>' + money(r.farm_cost_usd) + '</dd>' +
       '<dt>Plausibility</dt><dd>' + r.plausibility.toFixed(2) + '×</dd>' +
       '<dt>Growth</dt><dd>' + r.growth_multiplier.toFixed(3) + '× (' + (r.growth_pct > 0 ? '+' : '') + r.growth_pct.toFixed(1) + '%)</dd>' +
       '<dt>Tenure</dt><dd>' + r.tenure_multiplier.toFixed(3) + '×</dd>' +
@@ -382,11 +401,30 @@
       'not a prediction about one protocol, and they never change the implied value.';
   }
 
+  // The farm verdict, in one place: what a $1,000 ticket nets over 30 days,
+  // and the assumptions behind it — all of them printed, none hidden.
+  function renderEconNote() {
+    var e = DATA.econ;
+    var s = DATA.econ_summary;
+    if (!e || !s) { $('econ-note').textContent = ''; return; }
+    $('econ-note').textContent =
+      'Farm verdict — a $' + e.ticket_usd.toLocaleString() + ' ticket over 30 days, net of cost: ' +
+      s.farm + ' FARM · ' + s.thin + ' THIN · ' + s.skip + ' SKIP. ' +
+      'Expected airdrop = launch odds × implied value × ' + Math.round(e.airdrop_share * 100) +
+      '% airdrop share × the ticket’s share of the eligible pool (' + Math.round(e.pool_fraction * 100) +
+      '% of TVL). Cost = gas for ' + e.txns_30d + ' transactions at $0.10 each ' +
+      '(Ethereum $2.50, Bitcoin $1.00, Solana/Sui/Aptos/NEAR/Tron/Stellar/Algorand/Ripple $0.01) + the ticket’s ' +
+      'opportunity cost at ' + Math.round(e.opportunity_apy * 100) + '%/year over the row’s hold days. ' +
+      'FARM at net ≥ $' + e.farm_threshold_usd + ', THIN at net ≥ $0, else SKIP. ' +
+      'A small pool pays: the same ticket is a real slice of a $10M pool and dust in a $2.7B one — ' +
+      'that is why most rows are not FARM, and why the verdict is a filter, not a promise.';
+  }
+
   $('rows').addEventListener('click', function (ev) {
     var tr = ev.target.closest('tr');
     if (tr) { renderDetail(tr.getAttribute('data-slug')); renderBoard(); }
   });
-  ['q', 'cat', 'chain', 'watch', 'sort'].forEach(function (id) {
+  ['q', 'cat', 'chain', 'verdict', 'watch', 'sort'].forEach(function (id) {
     $(id).addEventListener('input', renderBoard);
     $(id).addEventListener('change', renderBoard);
   });
@@ -399,4 +437,5 @@
   renderWorked();
   renderValidation();
   renderOddsNote();
+  renderEconNote();
 })();

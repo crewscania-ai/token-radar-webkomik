@@ -34,6 +34,18 @@
 //                    already have a token, counted from this snapshot. A
 //                    display column only: it never multiplies the implied
 //                    value.
+//   farm verdict   = the net economics of farming one row with a $1,000
+//                    ticket for its hold days: the expected airdrop (launch
+//                    odds × implied value × 7.5% airdrop share × the
+//                    ticket's share of the eligible pool, 25% of TVL) minus
+//                    the cost (gas for 6 transactions in 30 days at the
+//                    chain's gas price, plus the ticket's opportunity cost at
+//                    8%/year). FARM at net ≥ $25, THIN at net ≥ $0, else
+//                    SKIP. The deposit share is what makes the verdicts
+//                    spread: the same ticket is a real slice of a small
+//                    pool and dust in a $2.7B one — a fixed percentage of
+//                    implied value would call every row FARM, because every
+//                    implied value on this board is over $1.8M.
 //   NOTE ON FDV: the sealed snapshot carries market cap, not fully diluted
 //   value, so the multiple is market-cap/TVL. FDV would need a supply the
 //   snapshot does not carry; nothing here invents one.
@@ -130,6 +142,69 @@ export const MODEL: ModelConstants = {
 /** The model's version label: the dashboard names it. */
 export const MODEL_VERSION = 'radar-3-curve';
 
+/**
+ * The farm-economics tunables, stated in the dashboard so a reader can replay
+ * them. The verdict answers "is farming this protocol worth a $1,000 ticket
+ * for 30 days", net of what the farm costs:
+ *
+ *   benefit = P(airdrop) × implied value × airdrop share × deposit share.
+ *             P(airdrop) is the row's launch odds; the airdrop share is the
+ *             fraction of the implied value the launch gives away; the
+ *             deposit share is the ticket's share of the eligible pool
+ *             (pool_fraction of the protocol's TVL) — a $1,000 ticket in a
+ *             small pool is a real slice of the airdrop, the same ticket in a
+ *             $2.7B pool is dust. That is what makes the verdicts spread:
+ *             a fixed percentage of implied value would call every row FARM,
+ *             because every implied value on this board is over $1.8M.
+ *   cost    = gas for the farm's transactions in 30 days + the ticket's
+ *             opportunity cost at opportunity_apy over the row's hold days.
+ *   net     = benefit − cost. FARM at net ≥ $25, THIN at net ≥ $0, else SKIP.
+ */
+export interface FarmEconConstants {
+  ticket_usd: number;
+  airdrop_share: number;
+  pool_fraction: number;
+  opportunity_apy: number;
+  txns_30d: number;
+  farm_threshold_usd: number;
+  thin_threshold_usd: number;
+}
+
+export const ECON: FarmEconConstants = {
+  ticket_usd: 1000,
+  airdrop_share: 0.075,
+  pool_fraction: 0.25,
+  opportunity_apy: 0.08,
+  txns_30d: 6,
+  farm_threshold_usd: 25,
+  thin_threshold_usd: 0,
+};
+
+/** Gas per transaction in USD, by chain (lowercased name): the farm's 30-day
+    gas bill is txns_30d × this. Chains not listed pay the default — most
+    EVM chains and L2s sit near $0.10 a transaction; Ethereum mainnet and
+    Bitcoin cost more, the cheap L1s cost a cent. */
+export const CHAIN_GAS_USD: Record<string, number> = {
+  ethereum: 2.5,
+  bitcoin: 1.0,
+  solana: 0.01,
+  sui: 0.01,
+  aptos: 0.01,
+  near: 0.01,
+  tron: 0.01,
+  stellar: 0.01,
+  algorand: 0.01,
+  ripple: 0.01,
+};
+
+/** The gas per transaction of a chain the table does not name. */
+export const GAS_DEFAULT_USD = 0.1;
+
+/** The gas per transaction of a chain, in USD. */
+export function gasPerTxn(chain: string): number {
+  return CHAIN_GAS_USD[chain.toLowerCase()] ?? GAS_DEFAULT_USD;
+}
+
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
   text: string;
@@ -168,6 +243,10 @@ export interface BoardRow {
     tenure_multiplier: number;
     chain_multiplier: number;
     age_days: number | null;
+    farm_benefit_usd: number;
+    farm_cost_usd: number;
+    farm_net_usd: number;
+    farm_verdict: 'FARM' | 'THIN' | 'SKIP';
   };
   farm_steps: string[];
 }
@@ -199,6 +278,10 @@ export interface RadarRow {
   growth_multiplier: number;
   tenure_multiplier: number;
   chain_multiplier: number;
+  farm_benefit_usd: number;
+  farm_cost_usd: number;
+  farm_net_usd: number;
+  farm_verdict: 'FARM' | 'THIN' | 'SKIP';
   farm_steps: string[];
 }
 
@@ -271,6 +354,13 @@ export interface LaunchOdds {
   unknown: OddsBucket;
 }
 
+/** The farm verdicts of the whole board: how many rows pay, break even, or lose. */
+export interface EconSummary {
+  farm: number;
+  thin: number;
+  skip: number;
+}
+
 /** Everything the dashboard needs: the board, the live set, the peer table, and the model it runs. */
 export interface RadarData {
   as_of: string;
@@ -281,6 +371,8 @@ export interface RadarData {
   size_curve: SizeCurve;
   validation: CurveValidation;
   odds: LaunchOdds;
+  econ: FarmEconConstants;
+  econ_summary: EconSummary;
   watchlist_size: number;
   watchlist: string[];
   board_size: number;
@@ -657,6 +749,54 @@ export function oddsForAge(age: number | null, odds: LaunchOdds): number | null 
   return null;
 }
 
+/** One row's net farm economics for a ticket over its hold days. */
+export interface FarmEconomics {
+  benefit_usd: number;
+  gas_cost_usd: number;
+  opportunity_cost_usd: number;
+  cost_usd: number;
+  net_usd: number;
+  verdict: 'FARM' | 'THIN' | 'SKIP';
+}
+
+/**
+ * The net economics of farming one row with the ECON ticket: the expected
+ * airdrop (launch odds × implied value × airdrop share × the ticket's share
+ * of the eligible pool) minus the 30-day cost (gas for the farm's
+ * transactions plus the ticket's opportunity cost at ECON.opportunity_apy
+ * over the row's hold days). The verdict is the net: FARM at or above the
+ * farm threshold, THIN at or above zero, SKIP below it. A row with no odds
+ * expects no airdrop and can only be THIN at best when the cost is zero —
+ * in practice every row here has odds, so SKIP means the expected airdrop
+ * does not cover the farm's cost.
+ */
+export function farmEconomics(
+  protocol: SnapshotProtocol,
+  implied: number,
+  odds: number | null,
+  age: number | null,
+  econ: FarmEconConstants = ECON,
+): FarmEconomics {
+  const hold = holdDaysFor(age);
+  const gas = gasPerTxn(chainOf(protocol)) * econ.txns_30d;
+  const opportunity = (econ.ticket_usd * econ.opportunity_apy * hold) / 365;
+  const pool = econ.pool_fraction * protocol.tvl_usd;
+  const depositShare = pool > 0 ? econ.ticket_usd / pool : 0;
+  const benefit = (odds ?? 0) * implied * econ.airdrop_share * depositShare;
+  const cost = gas + opportunity;
+  const net = benefit - cost;
+  const verdict: FarmEconomics['verdict'] =
+    net >= econ.farm_threshold_usd ? 'FARM' : net >= econ.thin_threshold_usd ? 'THIN' : 'SKIP';
+  return {
+    benefit_usd: round2(benefit),
+    gas_cost_usd: round2(gas),
+    opportunity_cost_usd: round2(opportunity),
+    cost_usd: round2(cost),
+    net_usd: round2(net),
+    verdict,
+  };
+}
+
 /** The multipliers and the implied value one protocol gets under the model. */
 export function impliedValue(
   protocol: SnapshotProtocol,
@@ -712,7 +852,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     const ev = detail.get(key) ?? { multiple: peer, n: 0, rawMedian: globalMedian, peers: [] };
     const v = impliedValue(p, snapshot.as_of, model, curve);
     const growthSpike = finite(p.change_7d, 0) > model.spike_growth_pct;
-    return { p, peer, ev, v, growthSpike, odds: oddsForAge(v.age, odds) };
+    const oddsRow = oddsForAge(v.age, odds);
+    const econ = farmEconomics(p, v.implied, oddsRow, v.age);
+    return { p, peer, ev, v, growthSpike, odds: oddsRow, econ };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -745,6 +887,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       tenure_multiplier: round4(s.v.tenureMult),
       chain_multiplier: round4(s.v.chainMult),
       age_days: s.v.age,
+      farm_benefit_usd: s.econ.benefit_usd,
+      farm_cost_usd: s.econ.cost_usd,
+      farm_net_usd: s.econ.net_usd,
+      farm_verdict: s.econ.verdict,
     },
     farm_steps: farmSteps(s.p, s.v.age).map(stepText),
   }));
@@ -1133,6 +1279,10 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     tenure_multiplier: row.model.tenure_multiplier,
     chain_multiplier: row.model.chain_multiplier,
+    farm_benefit_usd: row.model.farm_benefit_usd,
+    farm_cost_usd: row.model.farm_cost_usd,
+    farm_net_usd: row.model.farm_net_usd,
+    farm_verdict: row.model.farm_verdict,
     farm_steps: row.farm_steps,
   };
 }
@@ -1157,6 +1307,12 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     size_curve: curve,
     validation,
     odds,
+    econ: ECON,
+    econ_summary: {
+      farm: board.filter((r) => r.model.farm_verdict === 'FARM').length,
+      thin: board.filter((r) => r.model.farm_verdict === 'THIN').length,
+      skip: board.filter((r) => r.model.farm_verdict === 'SKIP').length,
+    },
     watchlist_size: snapshot.watchlist.length,
     watchlist: [...snapshot.watchlist].sort(),
     board_size: board.length,

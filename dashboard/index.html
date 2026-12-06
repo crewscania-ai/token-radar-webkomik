@@ -26,12 +26,14 @@
     <p class="note" id="worked"></p>
     <p class="note" id="validation"></p>
     <p class="note" id="odds-note"></p>
+    <p class="note" id="econ-note"></p>
   </section>
 
   <section class="panel controls" aria-label="Filters">
     <label>Search <input id="q" type="search" placeholder="protocol name or slug" autocomplete="off"></label>
     <label>Category <select id="cat"><option value="">All categories</option></select></label>
     <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+    <label>Verdict <select id="verdict"><option value="">All verdicts</option><option value="FARM">FARM only</option><option value="THIN">THIN only</option><option value="SKIP">SKIP only</option></select></label>
     <label class="check"><input id="watch" type="checkbox"> Watchlist only</label>
     <label>Sort <select id="sort">
       <option value="rank">Rank (implied value)</option>
@@ -49,7 +51,7 @@
       <table id="board">
         <thead><tr>
           <th>#</th><th>Protocol</th><th>Category</th><th>Chains</th>
-          <th class="num">TVL</th><th class="num">7d</th><th class="num">Implied</th><th class="num">Curve ×</th><th class="num">Peer ×</th><th class="num">Age</th><th class="num">Band</th><th class="num">Odds</th>
+          <th class="num">TVL</th><th class="num">7d</th><th class="num">Implied</th><th class="num">Curve ×</th><th class="num">Peer ×</th><th class="num">Age</th><th class="num">Band</th><th class="num">Odds</th><th class="num">Verdict</th>
         </tr></thead>
         <tbody id="rows"></tbody>
       </table>
