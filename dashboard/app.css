@@ -46,7 +46,7 @@ h1 { margin: 0; font-size: 26px; letter-spacing: 2px; color: var(--accent); }
 .stats div { text-align: right; }
 .stats dt { font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
 .stats dd { margin: 0; font-size: 20px; font-weight: 700; color: var(--ink); }
-main { padding: 16px 22px 8px; max-width: 1360px; margin: 0 auto; }
+main { padding: 16px 22px 8px; max-width: 1400px; margin: 0 auto; }
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -75,10 +75,13 @@ input, select {
 input:focus, select:focus { outline: 2px solid var(--accent-dim); border-color: var(--accent); }
 #q { min-width: 220px; }
 .count { margin-left: auto; color: var(--muted); font-size: 13px; padding-bottom: 8px; }
-.layout { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+.layout { display: grid; grid-template-columns: minmax(0, 2.7fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
 .board-wrap { padding: 0; overflow-x: auto; }
-/* Ten board columns must fit the wrap at 1440px: the long category names
-   wrap instead of stretching the table past the Band column. */
+/* Twelve board columns must fit the wrap at 1440px: the long category names
+   wrap instead of stretching the table past the Odds column, and the board
+   itself runs a touch smaller and tighter than the other tables. */
+#board { font-size: 13px; }
+#board th, #board td { padding: 6px 6px; }
 #board td:nth-child(3) { white-space: normal; }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th, td { padding: 7px 7px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -106,16 +109,17 @@ td .sub { display: block; font-weight: 400; font-size: 12px; color: var(--muted)
 .flat { color: var(--muted); }
 .empty { padding: 18px; color: var(--muted); text-align: center; }
 .detail h2 { font-size: 18px; }
-.detail .big { font-size: 30px; font-weight: 800; color: var(--accent); margin: 2px 0 10px; }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 14px; margin: 0 0 12px; }
+.detail .big { font-size: 30px; font-weight: 800; color: var(--accent); margin: 2px 0 6px; }
+.detail p.note { margin-bottom: 8px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: 14px; margin: 0 0 10px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.detail h3 { margin: 14px 0 6px; font-size: 14px; color: var(--accent); }
+.detail h3 { margin: 10px 0 5px; font-size: 14px; color: var(--accent); }
 .detail ol { margin: 0; padding-left: 20px; }
-.detail li { margin-bottom: 9px; font-size: 14px; }
+.detail li { margin-bottom: 6px; font-size: 14px; }
 .detail li b { color: var(--warn); font-weight: 600; }
 .pill { display: inline-block; border: 1px solid var(--line); border-radius: 20px; padding: 2px 9px; margin: 0 4px 4px 0; font-size: 12.5px; color: var(--muted); }
-footer { padding: 6px 22px 22px; color: var(--muted); font-size: 13px; max-width: 1360px; margin: 0 auto; }
+footer { padding: 6px 22px 22px; color: var(--muted); font-size: 13px; max-width: 1400px; margin: 0 auto; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
   .stats div { text-align: left; }
