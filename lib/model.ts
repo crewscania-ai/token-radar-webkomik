@@ -287,6 +287,7 @@ export interface RadarRow {
   farm_cost_usd: number;
   farm_net_usd: number;
   farm_verdict: 'FARM' | 'THIN' | 'SKIP';
+  comps: NearestComp[];
   farm_steps: string[];
 }
 
@@ -862,6 +863,42 @@ export function farmEconomics(
   };
 }
 
+/** One traded protocol near a row's size: the comparison that answers "why this much" faster than the peer table. */
+export interface NearestComp {
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number | null;
+  ratio: number;
+}
+
+/**
+ * The n live-token protocols nearest to a row by TVL (in log10), from the
+ * same fit population the size curve learns from — exchanges excluded, ratios
+ * above 10x excluded. Nearest by size, not by category: a reader sees what
+ * the market pays for a protocol this big, whatever it does.
+ */
+export function nearestComps(
+  protocol: SnapshotProtocol,
+  snapshot: Snapshot,
+  model: ModelConstants = MODEL,
+  n = 3,
+): NearestComp[] {
+  const pts = fitPoints(snapshot, model);
+  const lt = Math.log10(protocol.tvl_usd);
+  return pts
+    .map((q) => ({ q, d: Math.abs(Math.log10(q.tvl_usd) - lt) }))
+    .sort((a, b) => a.d - b.d || (a.q.slug < b.q.slug ? -1 : a.q.slug > b.q.slug ? 1 : 0))
+    .slice(0, n)
+    .map(({ q }) => ({
+      name: q.name,
+      category: q.category,
+      tvl_usd: q.tvl_usd,
+      mcap_usd: q.mcap_usd,
+      ratio: round4(q.mcap_usd! / q.tvl_usd),
+    }));
+}
+
 /** The multipliers and the implied value one protocol gets under the model. */
 export function impliedValue(
   protocol: SnapshotProtocol,
@@ -1348,6 +1385,7 @@ export function radarRow(row: BoardRow): RadarRow {
     farm_cost_usd: row.model.farm_cost_usd,
     farm_net_usd: row.model.farm_net_usd,
     farm_verdict: row.model.farm_verdict,
+    comps: [],
     farm_steps: row.farm_steps,
   };
 }
@@ -1390,7 +1428,12 @@ export function buildRadar(
     live_size: live.length,
     peer_global_median: round4(globalMedian),
     peer_table,
-    rows: board.map(radarRow),
+    rows: board.map((r) => {
+      const row = radarRow(r);
+      const p = bySlug(snapshot.protocols).get(r.slug);
+      row.comps = p !== undefined ? nearestComps(p, snapshot, model) : [];
+      return row;
+    }),
     live,
   };
   return { board, radar };

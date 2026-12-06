@@ -292,6 +292,12 @@
       '<dt>Chains</dt><dd>' + r.chain_multiplier.toFixed(3) + '× (' + r.chains.length + ')</dd>' +
       '</dl>' +
       '<p class="note">' + check + '</p>' +
+      '<h3>Nearest traded comps</h3><ul class="comps">' +
+      (r.comps || []).map(function (c) {
+        return '<li><b>' + esc(c.name) + '</b> — TVL ' + money(c.tvl_usd) + ' · mcap ' +
+          (c.mcap_usd === null ? '—' : money(c.mcap_usd)) + ' (' + c.ratio.toFixed(2) + '×) · ' +
+          esc(c.category || 'uncategorised') + '</li>';
+      }).join('') + '</ul>' +
       '<div>' + r.chains.map(function (c) { return '<span class="pill">' + esc(c) + '</span>'; }).join('') + '</div>' +
       '<h3>How to farm it</h3><ol>' + steps + '</ol>';
     var trs = document.querySelectorAll('#rows tr');
