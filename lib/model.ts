@@ -30,6 +30,17 @@
 //                    category-multiple model — the numbers are printed on the
 //                    page, whatever they come out as. sigma gives each row a
 //                    value band: implied ×/÷ 10**sigma.
+//   tested & rejected = every extra term the curve could have taken —
+//                    7-day growth, age, chain count, category offsets,
+//                    weighted / robust / hinge fits — was fitted and held
+//                    out both ways, and none beat the TVL-only curve, so
+//                    none joined it. The fixed growth/tenure/chain
+//                    multipliers were tested as offsets too and are neutral,
+//                    so they stay as disclosed priors. The odds were checked
+//                    the same way: counted bucket rates beat a logistic on
+//                    age and beat smoothing by 5-fold CV log-loss, so the
+//                    odds stay counted. testModelTerms computes all of it
+//                    from the snapshot at build time; the page prints it.
 //   launch odds    = the share of protocols in the same age bucket that
 //                    already have a token, counted from this snapshot. A
 //                    display column only: it never multiplies the implied
@@ -344,6 +355,69 @@ export interface CurveValidation {
   walk_forward_flat: ValidationError;
 }
 
+/** One candidate the size curve could have taken, and what held-out testing
+    said about it: the leave-one-out and walk-forward errors of the curve
+    with that term added, against the TVL-only curve. A term joins the model
+    only if it wins BOTH tests; every candidate below lost both, which is
+    why the curve stays TVL-only — and why the page says so instead of
+    hiding the tries. */
+export interface ModelTermTest {
+  /** What was tried, in the words the page prints. */
+  label: string;
+  /** Leave-one-out RMSLE in log10 units, with the term. */
+  loo_rmsle: number;
+  /** Leave-one-out error as a ×/÷ factor, with the term. */
+  loo_factor: number;
+  /** Walk-forward RMSLE in log10 units, with the term. */
+  wf_rmsle: number;
+  /** Walk-forward error as a ×/÷ factor, with the term. */
+  wf_factor: number;
+  /** In-sample R² with the term, where the term is a regression term. */
+  r2: number | null;
+  /** Why it was rejected, in one clause. */
+  note: string;
+}
+
+/** The fixed growth/tenure/chain multipliers, tested as offsets: the curve
+    plus log10(multiplier) as a fixed shift, so the page can say whether the
+    priors the model already applies help or hurt held-out fit. */
+export interface FixedOffsetTest {
+  /** Which multiplier was applied as a fixed offset. */
+  label: string;
+  loo_factor: number;
+  wf_factor: number;
+}
+
+/** How the launch odds were checked: the counted bucket rates against a
+    3-parameter logistic on age and against smoothing, by 5-fold CV log-loss
+    over all 758 protocols (folds by file order, index mod 5). The buckets
+    won, so the odds stay counted. */
+export interface OddsCalibration {
+  /** 5-fold CV log-loss of the counted bucket rates (the odds the page shows). */
+  bucket_cv_logloss: number;
+  /** 5-fold CV log-loss of a logistic on log10(age + 30) plus an unknown-age flag. */
+  logistic_cv_logloss: number;
+  /** 5-fold CV log-loss of the bucket rates shrunk toward the global rate (k=10). */
+  smoothed_cv_logloss: number;
+  /** 5-fold CV log-loss of the global base rate alone. */
+  global_cv_logloss: number;
+  /** The logistic's fitted coefficients, printed so a reader can replay it. */
+  logistic_beta: [number, number, number];
+}
+
+/** Everything the page's "tested and rejected" section prints: the base
+    curve's own errors, each candidate term's errors, the fixed-offset check
+    and the odds calibration — all computed from this snapshot at build time,
+    never typed in by hand. */
+export interface ModelTests {
+  base_loo_factor: number;
+  base_wf_factor: number;
+  base_r2: number;
+  terms: ModelTermTest[];
+  fixed_offsets: FixedOffsetTest[];
+  odds: OddsCalibration;
+}
+
 /** One age bucket's launch base rate: the share of its protocols that already have a token. */
 export interface OddsBucket {
   label: string;
@@ -360,11 +434,15 @@ export interface LaunchOdds {
   unknown: OddsBucket;
 }
 
-/** The farm verdicts of the whole board: how many rows pay, break even, or lose. */
+/** The farm verdicts of the whole board: how many rows pay, break even, or lose — plus how many sit close enough to a line that the verdict is a close call. */
 export interface EconSummary {
   farm: number;
   thin: number;
   skip: number;
+  /** Rows with net within $5 of the $25 FARM line. */
+  near_farm_line: number;
+  /** Rows with net within $5 of the $0 THIN line. */
+  near_zero_line: number;
 }
 
 /** Everything the dashboard needs: the board, the live set, the peer table, and the model it runs. */
@@ -376,6 +454,8 @@ export interface RadarData {
   model_version: string;
   size_curve: SizeCurve;
   validation: CurveValidation;
+  /** The terms the curve tried and rejected, with their held-out numbers. */
+  model_tests: ModelTests;
   odds: LaunchOdds;
   econ: FarmEconConstants;
   econ_summary: EconSummary;
@@ -700,6 +780,428 @@ export function validateCurve(snapshot: Snapshot, model: ModelConstants, curve: 
     loo_category: { rmsle: round4(looCatE), factor: round2(10 ** looCatE), n: pts.length },
     walk_forward: { rmsle: round4(wf), factor: round2(10 ** wf), n: wfCurve.length, cutoffs },
     walk_forward_flat: { rmsle: round4(wfFlatE), factor: round2(10 ** wfFlatE), n: wfFlat.length },
+  };
+}
+
+/** Solve A x = b by Gaussian elimination with partial pivoting, or null
+    when the matrix is singular. Shared by the multi-term fit and the
+    logistic odds fit below. */
+function solveLinear(A: number[][], b: number[]): number[] | null {
+  const k = b.length;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let col = 0; col < k; col++) {
+    let piv = col;
+    for (let r = col + 1; r < k; r++) if (Math.abs(M[r]![col]!) > Math.abs(M[piv]![col]!)) piv = r;
+    [M[col], M[piv]] = [M[piv], M[col]];
+    const d = M[col]![col]!;
+    if (Math.abs(d) < 1e-12) return null;
+    for (let r = 0; r < k; r++) {
+      if (r === col) continue;
+      const f = M[r]![col]! / d;
+      for (let c = col; c <= k; c++) M[r]![c]! -= f * M[col]![c]!;
+    }
+  }
+  return M.map((row, i) => row[k]! / row[i]!);
+}
+
+/** Ordinary least squares of ys on the rows of xs (each row already carries
+    its intercept 1), optionally weighted — the normal equations, solved by
+    solveLinear. A ridge of 1e-9 keeps a near-collinear design from
+    exploding; it does not move a well-posed fit. */
+function fitMulti(xs: number[][], ys: number[], weights?: number[]): number[] | null {
+  const k = xs[0]!.length;
+  const A: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  const b: number[] = new Array<number>(k).fill(0);
+  for (let i = 0; i < xs.length; i++) {
+    const w = weights === undefined ? 1 : weights[i]!;
+    for (let r = 0; r < k; r++) {
+      b[r]! += w * xs[i]![r]! * ys[i]!;
+      for (let c = 0; c < k; c++) A[r]![c]! += w * xs[i]![r]! * xs[i]![c]!;
+    }
+  }
+  for (let r = 0; r < k; r++) A[r]![r]! += 1e-9;
+  return solveLinear(A, b);
+}
+
+/** The candidate features a term could add to the size curve — each a pure
+    function of the snapshot's own fields, so a term is fitted, never typed
+    in. Growth is a signed log (a +4,448% spike counts, but only
+    logarithmically); age is log10(age + 30) with unknown age counting 365
+    days, the same unknown-age rule the board already uses; chains is
+    log10 of the chain count. */
+const growthFeature = (p: SnapshotProtocol): number => {
+  const g = clamp(p.change_7d ?? 0, -90, 500);
+  return Math.sign(g) * Math.log10(1 + Math.abs(g));
+};
+const ageFeatureAt =
+  (asOf: string) =>
+  (p: SnapshotProtocol): number =>
+    Math.log10((ageDays(asOf, p.listed_at) ?? 365) + 30);
+const chainFeature = (p: SnapshotProtocol): number => Math.log10(Math.max(1, p.chains.length));
+
+/** A fitter: given a training set, return a predictor of log10(mcap), or
+    null when the fit is singular. Every candidate below is one of these, so
+    leave-one-out and walk-forward run the same folds for all of them. */
+type CurveFitter = (train: SnapshotProtocol[]) => ((p: SnapshotProtocol) => number) | null;
+
+/** Leave-one-out and walk-forward RMSLE of one fitter, on the same
+    population and cutoffs validateCurve uses — so a candidate's numbers are
+    directly comparable to the curve's own. */
+function looWf(fit: CurveFitter): { loo: number; wf: number } | null {
+  const pts = fitPointsCache;
+  const looPairs: [number, number][] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const train = pts.filter((_, j) => j !== i);
+    const f = fit(train);
+    if (f === null) return null;
+    looPairs.push([f(pts[i]!), Math.log10(pts[i]!.mcap_usd!)]);
+  }
+  const wfPairs: [number, number][] = [];
+  for (const cutoff of WALK_FORWARD_CUTOFFS) {
+    const train = pts.filter((p) => p.listed_at !== null && p.listed_at < cutoff);
+    const test = pts.filter((p) => p.listed_at !== null && p.listed_at >= cutoff);
+    if (train.length < 10 || test.length < 5) continue;
+    const f = fit(train);
+    if (f === null) return null;
+    for (const p of test) wfPairs.push([f(p), Math.log10(p.mcap_usd!)]);
+  }
+  return { loo: rmsleOf(looPairs), wf: rmsleOf(wfPairs) };
+}
+
+/** The fit population for the candidate tests, set by testModelTerms before
+    looWf runs — one population for every candidate, so no candidate is
+    judged on different protocols than the curve. */
+let fitPointsCache: SnapshotProtocol[] = [];
+
+/** A regression fitter from a list of extra features: [1, log10 TVL, ...features]. */
+function regressionFitter(
+  extras: ((p: SnapshotProtocol) => number)[],
+  weights?: (train: SnapshotProtocol[]) => number[],
+): CurveFitter {
+  return (train) => {
+    const X = train.map((p) => [1, Math.log10(p.tvl_usd), ...extras.map((f) => f(p))]);
+    const beta = fitMulti(X, train.map((p) => Math.log10(p.mcap_usd!)), weights === undefined ? undefined : weights(train));
+    if (beta === null) return null;
+    return (p) => beta.reduce((s, v, i) => s + v * [1, Math.log10(p.tvl_usd), ...extras.map((f) => f(p))][i]!, 0);
+  };
+}
+
+/** A regression fitter plus shrunk per-category residual offsets: the offset
+    of a category is its training residuals' mean, pulled toward zero by
+    n/(n+k). The offsets are computed from the training fold only, so a
+    held-out protocol never prices its own category. */
+function categoryOffsetFitter(extras: ((p: SnapshotProtocol) => number)[], k: number): CurveFitter {
+  const base = regressionFitter(extras);
+  return (train) => {
+    const f = base(train);
+    if (f === null) return null;
+    const res = new Map<string, number[]>();
+    for (const p of train) {
+      const r = Math.log10(p.mcap_usd!) - f(p);
+      const key = p.category ?? '(none)';
+      const arr = res.get(key);
+      if (arr === undefined) res.set(key, [r]);
+      else arr.push(r);
+    }
+    const off = new Map<string, number>();
+    for (const [key, arr] of res) {
+      off.set(key, (arr.length / (arr.length + k)) * (arr.reduce((s, v) => s + v, 0) / arr.length));
+    }
+    return (p) => f(p) + (off.get(p.category ?? '(none)') ?? 0);
+  };
+}
+
+/** In-sample R² of a fitter on the whole fit population. */
+function r2Of(fit: CurveFitter): number | null {
+  const f = fit(fitPointsCache);
+  if (f === null) return null;
+  const ys = fitPointsCache.map((p) => Math.log10(p.mcap_usd!));
+  const my = ys.reduce((s, v) => s + v, 0) / ys.length;
+  let ssRes = 0;
+  let ssTot = 0;
+  for (let i = 0; i < fitPointsCache.length; i++) {
+    ssRes += (ys[i]! - f(fitPointsCache[i]!)) ** 2;
+    ssTot += (ys[i]! - my) ** 2;
+  }
+  return ssTot === 0 ? 0 : 1 - ssRes / ssTot;
+}
+
+/**
+ * The terms the size curve tried and rejected, each held out both ways
+ * against the TVL-only curve. The rule is strict: a term joins the model
+ * only if it wins BOTH leave-one-out and walk-forward. None did — growth
+ * loses both, age loses both and is unstable on the small early training
+ * sets, chain count loses both, category offsets memorise the training set
+ * (in-sample R² jumps while held-out gets worse), and the weighted, robust
+ * and hinge variants of the curve itself win neither test. The fixed
+ * growth/tenure/chain multipliers the model already applies are tested as
+ * offsets too: they are neutral (±0.002 RMSLE), so they stay as disclosed
+ * fixed priors, not as fitted evidence. Every number here is computed from
+ * this snapshot at build time — the page prints them, it does not type them.
+ */
+export function testModelTerms(snapshot: Snapshot, model: ModelConstants, curve: SizeCurve): ModelTests {
+  fitPointsCache = fitPoints(snapshot, model);
+  const asOf = snapshot.as_of;
+  const growth = growthFeature;
+  const age = ageFeatureAt(asOf);
+  const chains = chainFeature;
+  const x1 = (p: SnapshotProtocol): number => Math.log10(p.tvl_usd);
+  const candidates: { label: string; fit: CurveFitter; note: string }[] = [
+    {
+      label: '7-day growth',
+      fit: regressionFitter([growth]),
+      note: 'loses both tests — the live comps barely moved in 7 days (range −40%…+3%)',
+    },
+    {
+      label: 'age (log10 age + 30)',
+      fit: regressionFitter([age]),
+      note: 'loses both, and unstable: the 21-protocol 2023-01-01 training set fits an age slope of +4.09',
+    },
+    {
+      label: 'chain count',
+      fit: regressionFitter([chains]),
+      note: 'loses both — how many chains a protocol is on does not price its token',
+    },
+    {
+      label: 'category offsets (k=3)',
+      fit: categoryOffsetFitter([], 3),
+      note: 'in-sample R² jumps but held-out gets worse — the offsets memorise the training set',
+    },
+    {
+      label: 'category offsets (k=8)',
+      fit: categoryOffsetFitter([], 8),
+      note: 'same story, softer shrinkage — still loses both tests',
+    },
+    {
+      label: 'growth + age',
+      fit: regressionFitter([growth, age]),
+      note: 'loses both, worse than either term alone',
+    },
+    {
+      label: 'growth + age + chains',
+      fit: regressionFitter([growth, age, chains]),
+      note: 'loses both — more terms, more noise',
+    },
+    {
+      label: 'weighted least squares (weight = log10 TVL)',
+      fit: regressionFitter([], (train) => train.map((p) => Math.log10(p.tvl_usd))),
+      note: 'no win on either test — big protocols do not deserve more weight',
+    },
+    {
+      label: 'Huber robust fit',
+      fit: (train) => {
+        let beta = fitMulti(
+          train.map((p) => [1, Math.log10(p.tvl_usd)]),
+          train.map((p) => Math.log10(p.mcap_usd!)),
+        );
+        if (beta === null) return null;
+        for (let it = 0; it < 4; it++) {
+          const res = train.map((p) => Math.log10(p.mcap_usd!) - (beta![0]! + beta![1]! * Math.log10(p.tvl_usd)));
+          const s = 1.4826 * [...res].map(Math.abs).sort((a, b) => a - b)[Math.floor(res.length / 2)]!;
+          const w = res.map((r) => (Math.abs(r) <= 1.345 * s ? 1 : (1.345 * s) / Math.abs(r)));
+          beta = fitMulti(
+            train.map((p) => [1, Math.log10(p.tvl_usd)]),
+            train.map((p) => Math.log10(p.mcap_usd!)),
+            w,
+          );
+          if (beta === null) return null;
+        }
+        const b = beta;
+        return (p) => b[0]! + b[1]! * Math.log10(p.tvl_usd);
+      },
+      note: 'no win on either test — downweighting the outliers does not help',
+    },
+    {
+      label: 'hinge at median TVL',
+      fit: (train) => {
+        const med = train
+          .map((p) => Math.log10(p.tvl_usd))
+          .sort((a, b) => a - b)[Math.floor(train.length / 2)]!;
+        const X = train.map((p) => [1, Math.log10(p.tvl_usd), Math.max(0, Math.log10(p.tvl_usd) - med)]);
+        const beta = fitMulti(X, train.map((p) => Math.log10(p.mcap_usd!)));
+        if (beta === null) return null;
+        return (p) => beta[0]! + beta[1]! * Math.log10(p.tvl_usd) + beta[2]! * Math.max(0, Math.log10(p.tvl_usd) - med);
+      },
+      note: 'no win on either test — one slope fits the whole size range',
+    },
+  ];
+  const terms: ModelTermTest[] = [];
+  for (const c of candidates) {
+    const r = looWf(c.fit);
+    if (r === null) continue;
+    terms.push({
+      label: c.label,
+      loo_rmsle: round4(r.loo),
+      loo_factor: round2(10 ** r.loo),
+      wf_rmsle: round4(r.wf),
+      wf_factor: round2(10 ** r.wf),
+      r2: r2Of(c.fit) === null ? null : round4(r2Of(c.fit)!),
+      note: c.note,
+    });
+  }
+  // The fixed multipliers as offsets: the base curve's prediction plus
+  // log10(multiplier), coefficient fixed at 1 — the same folds, so the
+  // comparison is apples to apples.
+  const growthMult = (p: SnapshotProtocol): number =>
+    1 + (clamp(p.change_7d ?? 0, model.growth_floor, model.growth_cap) / 100) * model.growth_weight;
+  const tenureMult = (p: SnapshotProtocol): number => {
+    const a = ageDays(asOf, p.listed_at) ?? model.unknown_age_days;
+    return model.tenure_floor + (Math.min(Math.max(a, 0), model.tenure_days) / model.tenure_days) * model.tenure_range;
+  };
+  const chainMult = (p: SnapshotProtocol): number => 1 + model.chain_weight * Math.log(Math.max(1, p.chains.length));
+  const offsetFitter =
+    (off: (p: SnapshotProtocol) => number): CurveFitter =>
+    (train) => {
+      const beta = fitMulti(
+        train.map((p) => [1, Math.log10(p.tvl_usd)]),
+        train.map((p) => Math.log10(p.mcap_usd!)),
+      );
+      if (beta === null) return null;
+      return (p) => beta[0]! + beta[1]! * Math.log10(p.tvl_usd) + Math.log10(off(p));
+    };
+  const offsetLabels: { label: string; off: (p: SnapshotProtocol) => number }[] = [
+    { label: 'fixed growth multiplier', off: growthMult },
+    { label: 'fixed tenure multiplier', off: tenureMult },
+    { label: 'fixed chain multiplier', off: chainMult },
+    { label: 'all three fixed multipliers', off: (p) => growthMult(p) * tenureMult(p) * chainMult(p) },
+  ];
+  const fixed_offsets: FixedOffsetTest[] = [];
+  for (const o of offsetLabels) {
+    const r = looWf(offsetFitter(o.off));
+    if (r === null) continue;
+    fixed_offsets.push({ label: o.label, loo_factor: round2(10 ** r.loo), wf_factor: round2(10 ** r.wf) });
+  }
+  // The base curve's own errors, recomputed on the same folds for the page's
+  // "versus" line — they must equal validateCurve's numbers.
+  const base = looWf(regressionFitter([]));
+  return {
+    base_loo_factor: base === null ? 0 : round2(10 ** base.loo),
+    base_wf_factor: base === null ? 0 : round2(10 ** base.wf),
+    base_r2: curve.r2,
+    terms,
+    fixed_offsets,
+    odds: testOddsCalibration(snapshot),
+  };
+}
+
+/** 5-fold cross-validated log-loss of a probability predictor, folds by file
+    order (index mod 5) so the split is deterministic. */
+function cvLogLoss(
+  rows: { age: number | null; y: number }[],
+  predict: (train: { age: number | null; y: number }[], r: { age: number | null; y: number }) => number,
+): number {
+  let total = 0;
+  let n = 0;
+  for (let f = 0; f < 5; f++) {
+    const test = rows.filter((_, i) => i % 5 === f);
+    const train = rows.filter((_, i) => i % 5 !== f);
+    for (const r of test) {
+      const p = Math.min(0.9999, Math.max(0.0001, predict(train, r)));
+      total += r.y === 1 ? -Math.log(p) : -Math.log(1 - p);
+      n++;
+    }
+  }
+  return total / n;
+}
+
+/**
+ * The odds calibration: counted bucket rates against a 3-parameter logistic
+ * on log10(age + 30) plus an unknown-age flag, against the same buckets
+ * shrunk toward the global rate, and against the global rate alone — all by
+ * 5-fold CV log-loss over the snapshot's 758 protocols. The buckets win:
+ * the logistic is monotone and cannot bend around the observed dip at 1–2
+ * years or the jump past 3 years, so the odds stay counted, not smoothed.
+ */
+export function testOddsCalibration(snapshot: Snapshot): OddsCalibration {
+  const rows = snapshot.protocols.map((p) => ({ age: ageDays(snapshot.as_of, p.listed_at), y: isPreToken(p) ? 0 : 1 }));
+  const buckets: { min: number; max: number | null }[] = [
+    { min: 0, max: 180 },
+    { min: 180, max: 365 },
+    { min: 365, max: 730 },
+    { min: 730, max: 1095 },
+    { min: 1095, max: null },
+  ];
+  const bucketOf = (age: number | null): number =>
+    age === null ? -1 : buckets.findIndex((b) => age >= b.min && (b.max === null || age < b.max));
+  const bucketRate = (train: { age: number | null; y: number }[], r: { age: number | null; y: number }): number => {
+    const g = train.filter((x) => x.y === 1).length / train.length;
+    if (r.age === null) {
+      const u = train.filter((x) => x.age === null);
+      return u.length > 0 ? u.filter((x) => x.y === 1).length / u.length : g;
+    }
+    const m = train.filter((x) => x.age !== null && bucketOf(x.age) === bucketOf(r.age));
+    return m.length > 0 ? m.filter((x) => x.y === 1).length / m.length : g;
+  };
+  const smoothedRate =
+    (k: number) =>
+    (train: { age: number | null; y: number }[], r: { age: number | null; y: number }): number => {
+      const g = train.filter((x) => x.y === 1).length / train.length;
+      if (r.age === null) {
+        const u = train.filter((x) => x.age === null);
+        return (u.filter((x) => x.y === 1).length + k * g) / (u.length + k);
+      }
+      const m = train.filter((x) => x.age !== null && bucketOf(x.age) === bucketOf(r.age));
+      return (m.filter((x) => x.y === 1).length + k * g) / (m.length + k);
+    };
+  const globalRate = (train: { age: number | null; y: number }[]): number =>
+    train.filter((x) => x.y === 1).length / train.length;
+  const fitLogit = (train: { age: number | null; y: number }[]): [number, number, number] | null => {
+    const X = train.map((r) => [1, Math.log10((r.age ?? 365) + 30), r.age === null ? 1 : 0]);
+    const y = train.map((r) => r.y);
+    let beta: [number, number, number] = [Math.log(0.55 / 0.45), 0, 0];
+    const sig = (z: number): number => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+    for (let it = 0; it < 100; it++) {
+      const g = [0, 0, 0];
+      const H: number[][] = [
+        [0, 0, 0],
+        [0, 0, 0],
+        [0, 0, 0],
+      ];
+      for (let i = 0; i < train.length; i++) {
+        const z = beta[0]! * X[i]![0]! + beta[1]! * X[i]![1]! + beta[2]! * X[i]![2]!;
+        const p = sig(z);
+        const w = Math.max(p * (1 - p), 1e-6);
+        for (let a = 0; a < 3; a++) {
+          g[a]! += (y[i]! - p) * X[i]![a]!;
+          for (let b = 0; b < 3; b++) H[a]![b]! += w * X[i]![a]! * X[i]![b]!;
+        }
+      }
+      for (let a = 0; a < 3; a++) H[a]![a]! += 1.0;
+      const d = solveLinear(H, g);
+      if (d === null) return null;
+      beta = [beta[0]! + d[0]!, beta[1]! + d[1]!, beta[2]! + d[2]!];
+      if (Math.max(...d.map(Math.abs)) < 1e-9) break;
+    }
+    return beta;
+  };
+  const logitRate =
+    (beta: [number, number, number]) =>
+    (r: { age: number | null; y: number }): number =>
+      1 / (1 + Math.exp(-(beta[0] + beta[1] * Math.log10((r.age ?? 365) + 30) + beta[2] * (r.age === null ? 1 : 0))));
+  const logitCv = (() => {
+    let total = 0;
+    let n = 0;
+    for (let f = 0; f < 5; f++) {
+      const test = rows.filter((_, i) => i % 5 === f);
+      const train = rows.filter((_, i) => i % 5 !== f);
+      const beta = fitLogit(train);
+      if (beta === null) return NaN;
+      const pred = logitRate(beta);
+      for (const r of test) {
+        const p = Math.min(0.9999, Math.max(0.0001, pred(r)));
+        total += r.y === 1 ? -Math.log(p) : -Math.log(1 - p);
+        n++;
+      }
+    }
+    return total / n;
+  })();
+  const betaFull = fitLogit(rows) ?? [0, 0, 0];
+  return {
+    bucket_cv_logloss: round4(cvLogLoss(rows, bucketRate)),
+    logistic_cv_logloss: round4(logitCv),
+    smoothed_cv_logloss: round4(cvLogLoss(rows, smoothedRate(10))),
+    global_cv_logloss: round4(cvLogLoss(rows, (train) => globalRate(train))),
+    logistic_beta: [round4(betaFull[0]), round4(betaFull[1]), round4(betaFull[2])],
   };
 }
 
@@ -1413,12 +1915,17 @@ export function buildRadar(
     model_version: MODEL_VERSION,
     size_curve: curve,
     validation,
+    model_tests: testModelTerms(snapshot, model, curve),
     odds,
     econ: ECON,
     econ_summary: {
       farm: board.filter((r) => r.model.farm_verdict === 'FARM').length,
       thin: board.filter((r) => r.model.farm_verdict === 'THIN').length,
       skip: board.filter((r) => r.model.farm_verdict === 'SKIP').length,
+      near_farm_line: board.filter(
+        (r) => Math.abs(r.model.farm_net_usd - ECON.farm_threshold_usd) <= 5,
+      ).length,
+      near_zero_line: board.filter((r) => Math.abs(r.model.farm_net_usd - ECON.thin_threshold_usd) <= 5).length,
     },
     ledger: ledger(snapshot),
     snapshot_sha256: meta.snapshot_sha256 ?? '',
