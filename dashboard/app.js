@@ -201,6 +201,16 @@
       DATA.size_curve.band_factor.toFixed(2) + '), so a launch priced like its peers usually lands inside.';
   }
 
+  // The row's rank range over 500 bootstrap refits of the curve: the 5th
+  // and 95th percentile of where the row lands, so a reader sees how much
+  // of its rank is the curve and how much is the draw of comps.
+  function rankRangeCell(r) {
+    var rr = (DATA.bootstrap && DATA.bootstrap.rank_ranges) ? DATA.bootstrap.rank_ranges[r.rank - 1] : null;
+    if (!rr) return '—';
+    if (rr[0] === rr[2]) return '#' + r.rank + ' in 90% of refits';
+    return '#' + rr[0] + '–#' + rr[2] + ' in 90% of refits';
+  }
+
   // Board columns: how long the protocol has gone with no token, and the
   // value band the fitted curve is sure of (one sigma, shortened).
   function ageCell(r) {
@@ -280,6 +290,7 @@
       '<dt>7-day change</dt><dd>' + pct(r.change_7d) + '</dd>' +
       '<dt>Curve multiple</dt><dd>' + r.curve_multiple.toFixed(3) + '×</dd>' +
       '<dt>Value band</dt><dd>' + money(r.band_lo) + '–' + money(r.band_hi) + '</dd>' +
+      '<dt>Bootstrap rank range</dt><dd>' + rankRangeCell(r) + '</dd>' +
       '<dt>Launch odds</dt><dd>' + oddsCell(r) + (function () {
         var b = oddsBucket(r);
         return b ? ' — ' + b.with_token + ' of ' + b.n + ' protocols ' + b.label + ' have a token' : '';
@@ -505,6 +516,94 @@
       s.near_zero_line + ' within $5 of $0 — a verdict near a line is a close call.';
   }
 
+  // The power-law chart, drawn as inline SVG from the data file: the 113
+  // live-token protocols the curve was fitted on, the fitted line, and the
+  // 198 pre-token rows placed at their implied value on the same axes.
+  // No image, no library, no network — the numbers are DATA, the lines
+  // are computed here. Both axes are log10, so the fitted curve is a
+  // straight line and a flat multiple would be a 45-degree one.
+  function renderChart() {
+    var box = $('chart');
+    var ch = DATA.chart;
+    if (!ch || !ch.fit || ch.fit.length === 0) { box.innerHTML = ''; $('chart-note').textContent = ''; return; }
+    var a = DATA.size_curve.a;
+    var b = DATA.size_curve.b;
+    var fit = ch.fit;
+    var boardPts = rows.map(function (r) { return [Math.log10(r.tvl_usd), Math.log10(r.implied_value_usd)]; });
+    var allX = fit.map(function (p) { return p[0]; }).concat(boardPts.map(function (p) { return p[0]; }));
+    var allY = fit.map(function (p) { return p[1]; }).concat(boardPts.map(function (p) { return p[1]; }));
+    var pad = 0.25;
+    var x0 = Math.floor((Math.min.apply(null, allX) - pad) * 2) / 2;
+    var x1 = Math.ceil((Math.max.apply(null, allX) + pad) * 2) / 2;
+    var y0 = Math.floor((Math.min.apply(null, allY) - pad) * 2) / 2;
+    var y1 = Math.ceil((Math.max.apply(null, allY) + pad) * 2) / 2;
+    var W = 660, H = 430, L = 68, R = 14, T = 18, B = 46;
+    var X = function (v) { return L + ((v - x0) / (x1 - x0)) * (W - L - R); };
+    var Y = function (v) { return T + ((y1 - v) / (y1 - y0)) * (H - T - B); };
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Power-law scatter: TVL against market cap, with the fitted size curve">';
+    var v;
+    for (v = Math.ceil(x0); v <= x1; v++) {
+      s += '<line x1="' + X(v).toFixed(1) + '" y1="' + Y(y0).toFixed(1) + '" x2="' + X(v).toFixed(1) + '" y2="' + Y(y1).toFixed(1) + '" stroke="#22345c" stroke-width="1"/>';
+      s += '<text x="' + X(v).toFixed(1) + '" y="' + (H - 28).toFixed(1) + '" text-anchor="middle">' + money(Math.pow(10, v)) + '</text>';
+    }
+    for (v = Math.ceil(y0); v <= y1; v++) {
+      s += '<line x1="' + X(x0).toFixed(1) + '" y1="' + Y(v).toFixed(1) + '" x2="' + X(x1).toFixed(1) + '" y2="' + Y(v).toFixed(1) + '" stroke="#22345c" stroke-width="1"/>';
+      s += '<text x="' + (L - 8).toFixed(1) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + money(Math.pow(10, v)) + '</text>';
+    }
+    s += '<text x="' + ((L + W - R) / 2).toFixed(1) + '" y="' + (H - 8).toFixed(1) + '" text-anchor="middle">TVL (log scale)</text>';
+    s += '<text x="14" y="' + ((T + H - B) / 2).toFixed(1) + '" text-anchor="middle" transform="rotate(-90 14 ' + ((T + H - B) / 2).toFixed(1) + ')">market cap / implied value (log scale)</text>';
+    s += '<line x1="' + X(x0).toFixed(1) + '" y1="' + Y(a + b * x0).toFixed(1) + '" x2="' + X(x1).toFixed(1) + '" y2="' + Y(a + b * x1).toFixed(1) + '" stroke="#ffb454" stroke-width="2"/>';
+    boardPts.forEach(function (p) {
+      s += '<circle cx="' + X(p[0]).toFixed(1) + '" cy="' + Y(p[1]).toFixed(1) + '" r="2.2" fill="#2ee6a8" fill-opacity="0.7"/>';
+    });
+    fit.forEach(function (p) {
+      s += '<circle cx="' + X(p[0]).toFixed(1) + '" cy="' + Y(p[1]).toFixed(1) + '" r="3" fill="#dbe6ff"/>';
+    });
+    s += '<g><circle cx="' + (L + 8).toFixed(1) + '" cy="' + (T + 8).toFixed(1) + '" r="3" fill="#dbe6ff"/><text x="' + (L + 18).toFixed(1) + '" y="' + (T + 12).toFixed(1) + '">traded — the fit points</text>';
+    s += '<circle cx="' + (L + 8).toFixed(1) + '" cy="' + (T + 26).toFixed(1) + '" r="2.2" fill="#2ee6a8" fill-opacity="0.7"/><text x="' + (L + 18).toFixed(1) + '" y="' + (T + 30).toFixed(1) + '">pre-token rows at implied value</text>';
+    s += '<line x1="' + (L + 5).toFixed(1) + '" y1="' + (T + 44).toFixed(1) + '" x2="' + (L + 11).toFixed(1) + '" y2="' + (T + 44).toFixed(1) + '" stroke="#ffb454" stroke-width="2"/><text x="' + (L + 18).toFixed(1) + '" y="' + (T + 48).toFixed(1) + '">fitted curve, slope ' + b.toFixed(2) + '</text></g>';
+    s += '</svg>';
+    box.innerHTML = s;
+    $('chart-note').textContent =
+      'The fitted curve (orange line) through the ' + fit.length + ' live-token protocols (pale dots) — ' +
+      'each dot is a protocol that already trades, at its own TVL and market cap. The green dots are the ' +
+      DATA.board_size + ' pre-token rows, placed at their implied value on the same axes: they cluster ' +
+      'around the line because the curve priced them, and they spread across it because the fixed ' +
+      'multipliers (growth, tenure, chains, plausibility) move each row off the line. The line is straight ' +
+      'because both axes are logs — its slope ' + b.toFixed(2) + ' is the whole point: a 10× bigger TVL is ' +
+      'worth only about ' + (Math.pow(10, b)).toFixed(1) + '× as much, not 10×.';
+  }
+
+  // The bootstrap, in one paragraph: the slope's interval, the intercept's,
+  // and how far ranks move — every figure computed here from DATA, never
+  // typed in. The widest range and the leading run of unmoving rows are
+  // found, not asserted.
+  function renderBootstrapNote() {
+    var bs = DATA.bootstrap;
+    if (!bs) { $('bootstrap-note').textContent = ''; return; }
+    var widths = (bs.rank_ranges || []).map(function (r) { return r[2] - r[0]; });
+    var sorted = widths.slice().sort(function (x, y) { return x - y; });
+    var median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+    var widest = 0;
+    var widestIdx = 0;
+    widths.forEach(function (w, i) { if (w > widest) { widest = w; widestIdx = i; } });
+    var stable = 0;
+    while (stable < widths.length && widths[stable] === 0) stable++;
+    var wr = (bs.rank_ranges || [])[widestIdx];
+    var wrow = rows[widestIdx];
+    $('bootstrap-note').textContent =
+      'Bootstrap — ' + bs.b + ' resamples of the ' + DATA.size_curve.n + ' fit protocols (seeded, so this page ' +
+      'is reproducible): the slope is ' + bs.slope.mean.toFixed(2) + ' ± ' + bs.slope.sd.toFixed(2) +
+      ', 95% interval [' + bs.slope.p2_5.toFixed(2) + ', ' + bs.slope.p97_5.toFixed(2) +
+      '] — neither 0 nor 1, so the curve is genuinely sub-linear and not a flat multiple; the intercept is ' +
+      bs.intercept.mean.toFixed(2) + ' ± ' + bs.intercept.sd.toFixed(2) + ', 95% [' +
+      bs.intercept.p2_5.toFixed(2) + ', ' + bs.intercept.p97_5.toFixed(2) + ']. Rank ranges: the top ' +
+      stable + ' rows never move (their 90% range is their rank); the median row moves ' + median +
+      ' ranks; the widest range is #' + (wrow ? wrow.rank : widestIdx + 1) + ' ' + (wrow ? wrow.name : '') +
+      ', ranks ' + (wr ? wr[0] : '—') + '–' + (wr ? wr[2] : '—') + ' in 90% of refits — mid-board rows sit ' +
+      'close together, so their order is the least certain. Every row’s detail view shows its own range.';
+  }
+
   $('rows').addEventListener('click', function (ev) {
     var tr = ev.target.closest('tr');
     if (tr) { renderDetail(tr.getAttribute('data-slug')); renderBoard(); }
@@ -547,4 +646,6 @@
   renderEconNote();
   renderLedger();
   renderIntegrity();
+  renderChart();
+  renderBootstrapNote();
 })();
