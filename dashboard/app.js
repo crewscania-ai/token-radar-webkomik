@@ -432,7 +432,8 @@
     var o = t.odds;
     $('rejected').textContent =
       'Tested and rejected — every extra term the curve could have taken was fitted and held out both ways, ' +
-      'and none beat the TVL-only curve (leave-one-out ×' + t.base_loo_factor.toFixed(2) +
+      'and none joined it: the one term that wins both tests on the point estimates fails its paired ' +
+      'bootstrap, and the rest lose outright (TVL-only curve: leave-one-out ×' + t.base_loo_factor.toFixed(2) +
       ' · walk-forward ×' + t.base_wf_factor.toFixed(2) + '). ' + bits + '. ' +
       (ageNote ? 'Age: ' + ageNote + '. ' : '') +
       (catNote ? 'Category offsets: ' + catNote + '. ' : '') +
@@ -544,7 +545,7 @@
     var v;
     for (v = Math.ceil(x0); v <= x1; v++) {
       s += '<line x1="' + X(v).toFixed(1) + '" y1="' + Y(y0).toFixed(1) + '" x2="' + X(v).toFixed(1) + '" y2="' + Y(y1).toFixed(1) + '" stroke="#22345c" stroke-width="1"/>';
-      s += '<text x="' + X(v).toFixed(1) + '" y="' + (H - 28).toFixed(1) + '" text-anchor="middle">' + money(Math.pow(10, v)) + '</text>';
+      s += '<text x="' + X(v).toFixed(1) + '" y="' + (H - 28).toFixed(1) + '" text-anchor="' + (v === x1 ? 'end' : v === x0 ? 'start' : 'middle') + '">' + money(Math.pow(10, v)) + '</text>';
     }
     for (v = Math.ceil(y0); v <= y1; v++) {
       s += '<line x1="' + X(x0).toFixed(1) + '" y1="' + Y(v).toFixed(1) + '" x2="' + X(x1).toFixed(1) + '" y2="' + Y(v).toFixed(1) + '" stroke="#22345c" stroke-width="1"/>';
