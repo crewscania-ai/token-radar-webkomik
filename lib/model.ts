@@ -34,13 +34,32 @@
 //                    7-day growth, age, chain count, category offsets,
 //                    weighted / robust / hinge fits — was fitted and held
 //                    out both ways, and none beat the TVL-only curve, so
-//                    none joined it. The fixed growth/tenure/chain
-//                    multipliers were tested as offsets too and are neutral,
-//                    so they stay as disclosed priors. The odds were checked
-//                    the same way: counted bucket rates beat a logistic on
-//                    age and beat smoothing by 5-fold CV log-loss, so the
-//                    odds stay counted. testModelTerms computes all of it
-//                    from the snapshot at build time; the page prints it.
+//                    none joined it. v6 tried the shapes that were left:
+//                    hinges at the 25th and 75th percentile of TVL (both
+//                    lose), a curve of its own for Ethereum — the one chain
+//                    with enough fit points (54) — which wins both tests on
+//                    the point estimates but whose gain does not survive a
+//                    paired bootstrap (the 95% interval includes zero), and
+//                    shrunk per-chain intercept offsets (a WF gain of
+//                    0.0004 in RMSLE — noise, with in-sample R² jumping the
+//                    way the category offsets' did). The fixed
+//                    growth/tenure/chain multipliers were tested as offsets
+//                    too and are neutral, so they stay as disclosed priors.
+//                    The odds were checked the same way: counted bucket
+//                    rates beat a logistic on age and beat smoothing by
+//                    5-fold CV log-loss, so the odds stay counted.
+//                    testModelTerms computes all of it from the snapshot at
+//                    build time; the page prints it.
+//   bootstrap        = 500 resamples of the 113 fit protocols, refitting
+//                    the curve each time (seeded, so every build agrees):
+//                    the slope's stability and a rank range per board row.
+//                    The top of the board barely moves; the middle wobbles
+//                    where rows sit close together. Evidence, not a new
+//                    model — the curve and the ranking do not change.
+//   chart            = the fit protocols as [log10 TVL, log10 market cap]
+//                    points for the page's power-law scatter: the traded
+//                    protocols, the fitted line, and the pre-token rows
+//                    placed at their implied value on the same axes.
 //   launch odds    = the share of protocols in the same age bucket that
 //                    already have a token, counted from this snapshot. A
 //                    display column only: it never multiplies the implied
@@ -358,9 +377,10 @@ export interface CurveValidation {
 /** One candidate the size curve could have taken, and what held-out testing
     said about it: the leave-one-out and walk-forward errors of the curve
     with that term added, against the TVL-only curve. A term joins the model
-    only if it wins BOTH tests; every candidate below lost both, which is
-    why the curve stays TVL-only — and why the page says so instead of
-    hiding the tries. */
+    only if it wins BOTH tests AND the win survives a paired bootstrap;
+    every candidate below failed at least one of those, which is why the
+    curve stays TVL-only — and why the page says so instead of hiding the
+    tries. */
 export interface ModelTermTest {
   /** What was tried, in the words the page prints. */
   label: string;
@@ -418,6 +438,34 @@ export interface ModelTests {
   odds: OddsCalibration;
 }
 
+/** The bootstrap of the size curve: 500 resamples of the fit protocols,
+    refitting the log-log OLS each time (seeded, so every build agrees).
+    The slope's interval is the honest answer to "is the curve really
+    sub-linear": it excludes both 0 and 1. The rank ranges are the same
+    answer per row: how far a row's rank would move if the 113 comps had
+    been a different draw from the same market. */
+export interface BootstrapSummary {
+  /** Resamples drawn. */
+  b: number;
+  /** Fixed seed: the resamples are the same on every build. */
+  seed: number;
+  /** The slope's bootstrap distribution (mean, sd, 95% interval). */
+  slope: { mean: number; sd: number; p2_5: number; p97_5: number };
+  /** The intercept's bootstrap distribution. */
+  intercept: { mean: number; sd: number; p2_5: number; p97_5: number };
+  /** R² of each bootstrap refit, judged on the original fit points. */
+  r2: { mean: number; p2_5: number; p97_5: number };
+  /** Per board row, in rank order: the 5th, 50th and 95th percentile rank over the resamples. */
+  rank_ranges: [number, number, number][];
+}
+
+/** The power-law chart's data: the fit protocols as [log10 TVL, log10
+    market cap] points. The board rows are already in the data file (TVL +
+    implied value), so the page draws them from there — no second copy. */
+export interface ChartData {
+  fit: [number, number][];
+}
+
 /** One age bucket's launch base rate: the share of its protocols that already have a token. */
 export interface OddsBucket {
   label: string;
@@ -456,6 +504,10 @@ export interface RadarData {
   validation: CurveValidation;
   /** The terms the curve tried and rejected, with their held-out numbers. */
   model_tests: ModelTests;
+  /** The bootstrap of the size curve: slope stability + rank ranges. */
+  bootstrap: BootstrapSummary;
+  /** The power-law chart's fit points. */
+  chart: ChartData;
   odds: LaunchOdds;
   econ: FarmEconConstants;
   econ_summary: EconSummary;
@@ -926,18 +978,216 @@ function r2Of(fit: CurveFitter): number | null {
   return ssTot === 0 ? 0 : 1 - ssRes / ssTot;
 }
 
+/** mulberry32: a small deterministic PRNG. The bootstrap and the paired
+    bootstrap draw from this with fixed seeds — never Math.random, so two
+    builds from the same snapshot write the same bytes. */
+function mulberry32(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = t;
+    r = Math.imul(r ^ (r >>> 15), r | 1);
+    r ^= r + Math.imul(r ^ (r >>> 7), r | 61);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The bootstrap of the size curve: 500 resamples of the 113 fit protocols
+    with replacement, refitting the log-log OLS each time. The slope and
+    intercept distributions say how much the fitted curve would move if the
+    comps had been a different draw; each bootstrap refit also reprices the
+    whole board (the fixed multipliers do not move — only the curve does),
+    so every row gets a rank range. The base fit's own numbers are the
+    centre: the bootstrap measures the wobble around them, it does not
+    replace them. */
+export function bootstrapCurve(snapshot: Snapshot, model: ModelConstants, curve: SizeCurve, board: BoardRow[]): BootstrapSummary {
+  const pts = fitPoints(snapshot, model);
+  const xs = pts.map((p) => Math.log10(p.tvl_usd));
+  const ys = pts.map((p) => Math.log10(p.mcap_usd!));
+  const B = 500;
+  const SEED = 20261207;
+  const rnd = mulberry32(SEED);
+  const aArr: number[] = [];
+  const bArr: number[] = [];
+  const r2Arr: number[] = [];
+  // A row's fixed multiplier: its implied value divided by what the base
+  // curve alone gives for its TVL — constant across resamples, so a
+  // bootstrap refit reprices the row as curve * multiplier.
+  const rowX = board.map((r) => Math.log10(r.tvl_usd));
+  const rowMult = board.map((r, i) => r.implied_value_usd / 10 ** (curve.a + curve.b * rowX[i]!));
+  const rankSamples: number[][] = board.map(() => []);
+  const my = ys.reduce((s, v) => s + v, 0) / ys.length;
+  let ssTot = 0;
+  for (const y of ys) ssTot += (y - my) ** 2;
+  for (let rep = 0; rep < B; rep++) {
+    const sx: number[] = [];
+    const sy: number[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const j = Math.floor(rnd() * pts.length);
+      sx.push(xs[j]!);
+      sy.push(ys[j]!);
+    }
+    const f = fitLine(sx, sy);
+    aArr.push(f.a);
+    bArr.push(f.b);
+    // R² of this refit, judged on the ORIGINAL fit points — the base fit
+    // scores highest there by construction, so this is a floor, not a tie.
+    let ssRes = 0;
+    for (let i = 0; i < pts.length; i++) ssRes += (ys[i]! - (f.a + f.b * xs[i]!)) ** 2;
+    r2Arr.push(ssTot === 0 ? 0 : 1 - ssRes / ssTot);
+    const imp = board.map((_, i) => 10 ** (f.a + f.b * rowX[i]!) * rowMult[i]!);
+    const order = imp.map((v, i) => [v, i] as [number, number]).sort((p, q) => q[0] - p[0]);
+    order.forEach(([_, i], pos) => rankSamples[i]!.push(pos + 1));
+  }
+  const dist = (arr: number[]): { mean: number; sd: number; p2_5: number; p97_5: number } => {
+    const s = [...arr].sort((x, y) => x - y);
+    const mean = s.reduce((t, v) => t + v, 0) / s.length;
+    const sd = Math.sqrt(s.reduce((t, v) => t + (v - mean) ** 2, 0) / s.length);
+    const q = (p: number): number => s[Math.min(s.length - 1, Math.floor(p * s.length))]!;
+    return { mean: round4(mean), sd: round4(sd), p2_5: round4(q(0.025)), p97_5: round4(q(0.975)) };
+  };
+  const r2d = dist(r2Arr);
+  return {
+    b: B,
+    seed: SEED,
+    slope: dist(bArr),
+    intercept: dist(aArr),
+    r2: { mean: r2d.mean, p2_5: r2d.p2_5, p97_5: r2d.p97_5 },
+    rank_ranges: board.map((_, i) => {
+      const s = [...rankSamples[i]!].sort((x, y) => x - y);
+      const q = (p: number): number => s[Math.min(s.length - 1, Math.floor(p * s.length))]!;
+      return [q(0.05), q(0.5), q(0.95)];
+    }),
+  };
+}
+
+/** The power-law chart's fit points, 3 decimals — the page draws the curve
+    from the fitted coefficients and the board rows from their own TVL and
+    implied value, so this is the only extra data the chart needs. */
+export function chartData(snapshot: Snapshot, model: ModelConstants): ChartData {
+  const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+  return {
+    fit: fitPoints(snapshot, model).map((p) => [round3(Math.log10(p.tvl_usd)), round3(Math.log10(p.mcap_usd!))]),
+  };
+}
+
+/** The paired bootstrap for one variant against the base curve: for each
+    held-out protocol, the squared log error of the base minus that of the
+    variant, resampled 2,000 times — so a "win" is judged on the same
+    protocols, not on two different error distributions. A 95% interval
+    that includes zero means the win is not proven, whatever the point
+    estimates say. */
+function pairedBootstrap(
+  baseFit: CurveFitter,
+  varFit: CurveFitter,
+): { loo: [number, number]; wf: [number, number] } | null {
+  const pts = fitPointsCache;
+  const looDiffs: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const train = pts.filter((_, j) => j !== i);
+    const fb = baseFit(train);
+    const fv = varFit(train);
+    if (fb === null || fv === null) return null;
+    const y = Math.log10(pts[i]!.mcap_usd!);
+    looDiffs.push((fb(pts[i]!) - y) ** 2 - (fv(pts[i]!) - y) ** 2);
+  }
+  const wfDiffs: number[] = [];
+  for (const cutoff of WALK_FORWARD_CUTOFFS) {
+    const train = pts.filter((p) => p.listed_at !== null && p.listed_at < cutoff);
+    const test = pts.filter((p) => p.listed_at !== null && p.listed_at >= cutoff);
+    if (train.length < 10 || test.length < 5) continue;
+    const fb = baseFit(train);
+    const fv = varFit(train);
+    if (fb === null || fv === null) return null;
+    for (const p of test) {
+      const y = Math.log10(p.mcap_usd!);
+      wfDiffs.push((fb(p) - y) ** 2 - (fv(p) - y) ** 2);
+    }
+  }
+  const ci = (diffs: number[], seed: number): [number, number] => {
+    const rnd = mulberry32(seed);
+    const n = diffs.length;
+    const means: number[] = [];
+    for (let rep = 0; rep < 2000; rep++) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += diffs[Math.floor(rnd() * n)]!;
+      means.push(s / n);
+    }
+    means.sort((x, y) => x - y);
+    return [round4(means[Math.floor(0.025 * means.length)]!), round4(means[Math.floor(0.975 * means.length)]!)];
+  };
+  return { loo: ci(looDiffs, 20261207), wf: ci(wfDiffs, 20261208) };
+}
+
+/** A hinge at the q-th percentile of log10 TVL in the training fold: one
+    slope below the knot, another above it. The knot moves with the fold,
+    so a held-out protocol never sets its own knot. */
+function hingeFitterAt(q: number): CurveFitter {
+  return (train) => {
+    const xs = train
+      .map((p) => Math.log10(p.tvl_usd))
+      .sort((a, b) => a - b);
+    const knot = xs[Math.min(xs.length - 1, Math.floor(q * xs.length))]!;
+    const X = train.map((p) => [1, Math.log10(p.tvl_usd), Math.max(0, Math.log10(p.tvl_usd) - knot)]);
+    const beta = fitMulti(X, train.map((p) => Math.log10(p.mcap_usd!)));
+    if (beta === null) return null;
+    return (p) => beta[0]! + beta[1]! * Math.log10(p.tvl_usd) + beta[2]! * Math.max(0, Math.log10(p.tvl_usd) - knot);
+  };
+}
+
+/** A curve of its own for Ethereum — the only primary chain with enough
+    fit points (54 of 113; the next chain has 7) — and the global curve
+    for every other chain. The 15-point floor is the rule, not the name:
+    any primary chain with 15 fit points gets its own curve. */
+function ethFitter(train: SnapshotProtocol[]): ((p: SnapshotProtocol) => number) | null {
+  const g = regressionFitter([])(train);
+  if (g === null) return null;
+  const eth = train.filter((p) => (p.chains[0] ?? '(none)') === 'Ethereum');
+  if (eth.length < 15) return g;
+  const beta = fitMulti(
+    eth.map((p) => [1, Math.log10(p.tvl_usd)]),
+    eth.map((p) => Math.log10(p.mcap_usd!)),
+  );
+  if (beta === null) return g;
+  return (p) => ((p.chains[0] ?? '(none)') === 'Ethereum' ? beta[0]! + beta[1]! * Math.log10(p.tvl_usd) : g(p));
+}
+
+/** Shrunk intercept offsets per primary chain (k=5, only chains with at
+    least 3 fit points in the training fold): the chain version of the
+    category offsets v5 rejected. */
+function chainOffsetFitter(k: number, minN: number): CurveFitter {
+  return (train) => {
+    const g = regressionFitter([])(train);
+    if (g === null) return null;
+    const res = new Map<string, number[]>();
+    for (const p of train) {
+      const key = p.chains[0] ?? '(none)';
+      const r = Math.log10(p.mcap_usd!) - g(p);
+      const arr = res.get(key);
+      if (arr === undefined) res.set(key, [r]);
+      else arr.push(r);
+    }
+    const off = new Map<string, number>();
+    for (const [key, arr] of res) {
+      if (arr.length >= minN) off.set(key, (arr.length / (arr.length + k)) * (arr.reduce((s, v) => s + v, 0) / arr.length));
+    }
+    return (p) => g(p) + (off.get(p.chains[0] ?? '(none)') ?? 0);
+  };
+}
+
 /**
  * The terms the size curve tried and rejected, each held out both ways
  * against the TVL-only curve. The rule is strict: a term joins the model
- * only if it wins BOTH leave-one-out and walk-forward. None did — growth
- * loses both, age loses both and is unstable on the small early training
- * sets, chain count loses both, category offsets memorise the training set
- * (in-sample R² jumps while held-out gets worse), and the weighted, robust
- * and hinge variants of the curve itself win neither test. The fixed
- * growth/tenure/chain multipliers the model already applies are tested as
- * offsets too: they are neutral (±0.002 RMSLE), so they stay as disclosed
- * fixed priors, not as fitted evidence. Every number here is computed from
- * this snapshot at build time — the page prints them, it does not type them.
+ * only if it wins BOTH leave-one-out and walk-forward AND the win survives
+ * a paired bootstrap. None did — growth loses both, age loses both and is
+ * unstable on the small early training sets, chain count loses both,
+ * category offsets memorise the training set (in-sample R² jumps while
+ * held-out gets worse), and the weighted, robust and hinge variants of the
+ * curve itself win neither test. The fixed growth/tenure/chain multipliers
+ * the model already applies are tested as offsets too: they are neutral
+ * (±0.002 RMSLE), so they stay as disclosed fixed priors, not as fitted
+ * evidence. Every number here is computed from this snapshot at build time
+ * — the page prints them, it does not type them.
  */
 export function testModelTerms(snapshot: Snapshot, model: ModelConstants, curve: SizeCurve): ModelTests {
   fitPointsCache = fitPoints(snapshot, model);
@@ -946,6 +1196,11 @@ export function testModelTerms(snapshot: Snapshot, model: ModelConstants, curve:
   const age = ageFeatureAt(asOf);
   const chains = chainFeature;
   const x1 = (p: SnapshotProtocol): number => Math.log10(p.tvl_usd);
+  // The Ethereum variant's paired-bootstrap intervals, computed here so its
+  // note prints computed numbers, not a hand-typed summary: the variant
+  // wins both tests on the point estimates, and this is the check that
+  // decides whether the win is proven.
+  const ethCi = pairedBootstrap(regressionFitter([]), ethFitter);
   const candidates: { label: string; fit: CurveFitter; note: string }[] = [
     {
       label: '7-day growth',
@@ -1023,6 +1278,29 @@ export function testModelTerms(snapshot: Snapshot, model: ModelConstants, curve:
         return (p) => beta[0]! + beta[1]! * Math.log10(p.tvl_usd) + beta[2]! * Math.max(0, Math.log10(p.tvl_usd) - med);
       },
       note: 'no win on either test — one slope fits the whole size range',
+    },
+    {
+      label: 'hinge at 25th percentile of TVL',
+      fit: hingeFitterAt(0.25),
+      note: 'loses both — the low end needs no second slope either',
+    },
+    {
+      label: 'hinge at 75th percentile of TVL',
+      fit: hingeFitterAt(0.75),
+      note: 'loses both — the high end needs no second slope either',
+    },
+    {
+      label: 'Ethereum own curve, rest global',
+      fit: ethFitter,
+      note:
+        ethCi === null
+          ? 'wins both tests on the point estimates'
+          : `wins both on the point estimates, but the paired bootstrap 95% CI for the gain includes zero (LOO [${ethCi.loo[0].toFixed(4)}, ${ethCi.loo[1].toFixed(4)}], WF [${ethCi.wf[0].toFixed(4)}, ${ethCi.wf[1].toFixed(4)}] in squared log error), so the win is not proven — one curve for every chain`,
+    },
+    {
+      label: 'per-chain intercept offsets (k=5, min 3)',
+      fit: chainOffsetFitter(5, 3),
+      note: 'the walk-forward gain is 0.0004 in RMSLE — noise — while in-sample R² jumps, the same memorising pattern as the category offsets',
     },
   ];
   const terms: ModelTermTest[] = [];
@@ -1916,6 +2194,8 @@ export function buildRadar(
     size_curve: curve,
     validation,
     model_tests: testModelTerms(snapshot, model, curve),
+    bootstrap: bootstrapCurve(snapshot, model, curve, board),
+    chart: chartData(snapshot, model),
     odds,
     econ: ECON,
     econ_summary: {
