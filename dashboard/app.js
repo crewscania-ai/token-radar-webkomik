@@ -428,10 +428,10 @@
       'The fixed multipliers, tested as offsets, are neutral — ' + offs +
       ' — so they stay as disclosed priors, not fitted evidence. ' +
       'Odds checked the same way: counted bucket rates beat a 3-parameter logistic on age ' +
-      '(5-fold CV log-loss ' + o.bucket_cv_logloss.toFixed(3) + ' vs ' + o.logistic_cv_logloss.toFixed(3) +
+      '(5-fold CV log-loss ' + o.bucket_cv_logloss.toFixed(4) + ' vs ' + o.logistic_cv_logloss.toFixed(4) +
       '; logistic = ' + o.logistic_beta[0].toFixed(2) + ' + ' + o.logistic_beta[1].toFixed(2) +
       '·log10(age+30) + ' + o.logistic_beta[2].toFixed(2) + '·[unknown]) and beat smoothing toward the global rate (' +
-      o.bucket_cv_logloss.toFixed(3) + ' vs ' + o.smoothed_cv_logloss.toFixed(3) + '), so the odds stay counted.';
+      o.bucket_cv_logloss.toFixed(4) + ' vs ' + o.smoothed_cv_logloss.toFixed(4) + '), so the odds stay counted.';
   }
 
   // Where the odds come from: for each age bucket, the share of this
