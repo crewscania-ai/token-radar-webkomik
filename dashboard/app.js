@@ -396,6 +396,44 @@
       'That is what the data says; the band on every row says it too.';
   }
 
+  // Tested and rejected — every extra term the curve could have taken,
+  // fitted and held out both ways, with the numbers: none beat the
+  // TVL-only curve, so none joined it. The two instructive failures get
+  // their reason in full (age is unstable on small early training sets;
+  // category offsets memorise the training set). The fixed multipliers
+  // and the odds were checked the same way. Every figure comes from
+  // DATA.model_tests, computed from the snapshot at build time.
+  function renderRejected() {
+    var t = DATA.model_tests;
+    if (!t) { $('rejected').textContent = ''; return; }
+    var bits = (t.terms || []).map(function (x) {
+      return x.label + ' ×' + x.loo_factor.toFixed(2) + ' / ×' + x.wf_factor.toFixed(2);
+    }).join(' · ');
+    var ageNote = '';
+    var catNote = '';
+    (t.terms || []).forEach(function (x) {
+      if (x.label.indexOf('age (log10') === 0) ageNote = x.note;
+      if (x.label === 'category offsets (k=3)') catNote = x.note;
+    });
+    var offs = (t.fixed_offsets || []).map(function (o) {
+      return o.label + ' ×' + o.loo_factor.toFixed(2) + ' / ×' + o.wf_factor.toFixed(2);
+    }).join(' · ');
+    var o = t.odds;
+    $('rejected').textContent =
+      'Tested and rejected — every extra term the curve could have taken was fitted and held out both ways, ' +
+      'and none beat the TVL-only curve (leave-one-out ×' + t.base_loo_factor.toFixed(2) +
+      ' · walk-forward ×' + t.base_wf_factor.toFixed(2) + '). ' + bits + '. ' +
+      (ageNote ? 'Age: ' + ageNote + '. ' : '') +
+      (catNote ? 'Category offsets: ' + catNote + '. ' : '') +
+      'The fixed multipliers, tested as offsets, are neutral — ' + offs +
+      ' — so they stay as disclosed priors, not fitted evidence. ' +
+      'Odds checked the same way: counted bucket rates beat a 3-parameter logistic on age ' +
+      '(5-fold CV log-loss ' + o.bucket_cv_logloss.toFixed(3) + ' vs ' + o.logistic_cv_logloss.toFixed(3) +
+      '; logistic = ' + o.logistic_beta[0].toFixed(2) + ' + ' + o.logistic_beta[1].toFixed(2) +
+      '·log10(age+30) + ' + o.logistic_beta[2].toFixed(2) + '·[unknown]) and beat smoothing toward the global rate (' +
+      o.bucket_cv_logloss.toFixed(3) + ' vs ' + o.smoothed_cv_logloss.toFixed(3) + '), so the odds stay counted.';
+  }
+
   // Where the odds come from: for each age bucket, the share of this
   // snapshot's protocols in that bucket that already have a token — counted
   // from the snapshot, never assumed, and never multiplied into the value.
@@ -462,7 +500,9 @@
       'opportunity cost at ' + Math.round(e.opportunity_apy * 100) + '%/year over the row’s hold days. ' +
       'FARM at net ≥ $' + e.farm_threshold_usd + ', THIN at net ≥ $0, else SKIP. ' +
       'A small pool pays: the same ticket is a real slice of a $10M pool and dust in a $2.7B one — ' +
-      'that is why most rows are not FARM, and why the verdict is a filter, not a promise.';
+      'that is why most rows are not FARM, and why the verdict is a filter, not a promise. ' +
+      s.near_farm_line + ' rows sit within $5 of the $' + e.farm_threshold_usd + ' line and ' +
+      s.near_zero_line + ' within $5 of $0 — a verdict near a line is a close call.';
   }
 
   $('rows').addEventListener('click', function (ev) {
@@ -502,6 +542,7 @@
   renderPeerNote();
   renderWorked();
   renderValidation();
+  renderRejected();
   renderOddsNote();
   renderEconNote();
   renderLedger();
